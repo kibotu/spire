@@ -32,6 +32,8 @@ need php "brew install php"; need composer "brew install composer"; need lftp "b
 SERVICE_KEY=$(secret production.service_key)
 [[ ${#SERVICE_KEY} -ge 32 ]] || die "secrets.yml has no production.service_key (php -r 'echo bin2hex(random_bytes(24));')"
 [[ -n "$(secret production.admin_password_hash)" ]] || die "production.admin_password_hash is empty — the portal would have no admin. Generate one: docker compose exec web php -r \"echo password_hash('your-password', PASSWORD_DEFAULT);\""
+[[ "$(secret app.environment)" != "local" ]] || die "app.environment is 'local' — dev-login.php would be a passwordless admin on the live server"
+[[ -n "$(secret app.encryption_key)" ]] || die "app.encryption_key is empty — the CSRF key must be a secret. Generate one: php -r \"echo 'base64:' . base64_encode(random_bytes(32));\""
 [[ -d vendor ]] || composer install --no-interaction --quiet
 
 BASE_URL=$(secret app.base_url); BASE_URL=${BASE_URL%/}

@@ -19,6 +19,7 @@ final class Retention
         'network_event_days' => 14,
         'vulnerability_history_days' => 365,
         'alert_history_days' => 365,
+        'audit_log_days' => 30,
     ];
 
     public function __construct(private readonly Db $db, private readonly Config $config) {}
@@ -37,6 +38,8 @@ final class Retention
             'network_events' => ['received_at', 'network_event_days', ''],
             'trivy_findings' => ['first_seen_at', 'vulnerability_history_days', " AND status = 'resolved'"],
             'alerts' => ['opened_at', 'alert_history_days', " AND status = 'resolved'"],
+            // Failed logins are noise anyone can generate; the rest of the trail is evidence.
+            'audit_log' => ['at', 'audit_log_days', " AND action = 'login.failed'"],
         ];
         foreach ($jobs as $table => [$column, $key, $extra]) {
             $days = max(1, (int)$this->config->get("retention.$key", self::DEFAULTS[$key]));

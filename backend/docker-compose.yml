@@ -10,7 +10,7 @@ services:
       MARIADB_DATABASE: spire
       MARIADB_USER: spire
       MARIADB_PASSWORD: spire
-    ports: ["33082:3306"]
+    ports: ["127.0.0.1:33082:3306"]
     volumes:
       - dbdata:/var/lib/mysql
       - ./docker/initdb:/docker-entrypoint-initdb.d:ro
@@ -24,7 +24,7 @@ services:
       SPIRE_ENV: local
       SPIRE_DB_HOST: db
       SPIRE_DB_PORT: "3306"
-    ports: ["18081:80"]
+    ports: ["127.0.0.1:18081:80"]
     volumes: [".:/var/www/spire"]
     depends_on:
       db: { condition: service_healthy }

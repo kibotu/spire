@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 $root = dirname(__DIR__); // public/ sits directly under the app root
 require $root . '/vendor/autoload.php';
+require __DIR__ . '/_layout.php';
 
 use Spire\{Config, Db, Sessions, Audit};
 
@@ -17,7 +18,7 @@ if ($token !== '' && $sessions->token($token) !== null) {
     $sessions->destroy($token);
     (new Audit($db))->write('admin', 'logout.ok');
 }
-foreach ($sessions->logoutCookies(!empty($_SERVER['HTTPS'])) as $cookie) {
+foreach ($sessions->logoutCookies(is_https()) as $cookie) {
     header('Set-Cookie: ' . $cookie, false);
 }
 header('Location: /login.php', false);

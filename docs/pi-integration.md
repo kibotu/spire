@@ -94,7 +94,7 @@ device_ids:
   pi-docker-01:  pi-docker-01-c3d4
   pi-mirror-01:  pi-mirror-01-e5f6
   pi-dns-01:     pi-dns-01-a7b8
-trivy_version: 0.69.0                  # pin it; upgrade deliberately
+trivy_version: 0.77.0                  # pin it; upgrade deliberately (0.69.0 does not exist - verified 2026-12-22)
 ```
 
 ### group_vars/homelab/vault.yml
@@ -203,8 +203,10 @@ BOOT_ID="$(cat /proc/sys/kernel/random/boot_id)"
 SSH_STATE="$(systemctl is-active ssh 2>/dev/null || true)"
 [ "$SSH_STATE" = "active" ] && SSH_STATUS=ok || SSH_STATUS=error
 
-printf 'X-Device-Token: %s\n' "$(cat "$CONF/token")" |
-curl -fsS --max-time 15 -H @- -H 'Content-Type: application/json' -d @- "$URL/heartbeat" <<EOF
+# The body is built first: the token rides curl's stdin as the header source,
+# so the body cannot also come from stdin (-d @- with a heredoc here sends an
+# empty body and no token - verified broken).
+BODY=$(cat <<EOF
 {
   "schema_version": 1,
   "device_id": "$DEVICE_ID",
@@ -223,6 +225,10 @@ curl -fsS --max-time 15 -H @- -H 'Content-Type: application/json' -d @- "$URL/he
   ]
 }
 EOF
+)
+
+printf 'X-Device-Token: %s\n' "$(cat "$CONF/token")" |
+curl -fsS --max-time 15 -H @- -H 'Content-Type: application/json' -d "$BODY" "$URL/heartbeat"
 ```
 
 Add the checks your Pi actually runs the same way (`systemctl is-active <unit>`, or a real
@@ -259,7 +265,8 @@ WantedBy=timers.target
 ```yaml
 - name: Trivy architecture mapping
   ansible.builtin.set_fact:
-    trivy_arch: "{{ {'aarch64': 'arm64', 'armv7l': 'arm', 'x86_64': '64bit'}[ansible_architecture | default('aarch64')] }}"
+    trivy_arch: "{{ {'aarch64': 'ARM64', 'armv7l': 'ARM', 'x86_64': '64bit'}[ansible_facts['architecture'] | default('aarch64')] }}"
+    # the asset names carry this casing - lowercase 404s (verified against the v0.77.0 release)
 
 - name: Download Trivy
   ansible.builtin.get_url:
@@ -298,6 +305,13 @@ WantedBy=timers.target
     enabled: true
     state: started
 
+# One scan now, not at the next 04:00 - the deployment proves scanner,
+# report, token and schema in one go. Minutes on a Pi; the first run also
+# fetches Trivy's vulnerability DB. (The command fails the run on a
+# nonzero exit - a failed scan still ships as status error.)
+- name: Run the first scan and ship it
+  ansible.builtin.command: /usr/local/bin/homelab-trivy.sh
+
 handlers:
   - name: clean trivy deb
     ansible.builtin.file: {path: /tmp/trivy.deb, state: absent}
@@ -326,23 +340,39 @@ fi
 SCAN_ID="scan-$(date +%s)"
 OBSERVED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-BODY=$(jq -n \
-  --arg device "$DEVICE_ID" --arg scan "$SCAN_ID" --arg observed "$OBSERVED" --arg status "$STATUS" \
-  --slurpfile report "$OUT" \
-  '{schema_version: 1, device_id: $device, scan_id: $scan, observed_at: $observed,
-    target: "filesystem", status: $status,
-    findings: [$report[0].Results[]?.Vulnerabilities[]? | {
-      vulnerability_id: .VulnerabilityID,
-      package: .PkgName,
-      installed_version: .InstalledVersion,
-      fixed_version: (.FixedVersion // ""),      # never invent a fix
-      severity: .Severity,
-      url: .PrimaryURL,
-      aliases: (.Aliases // [])
-    }]}')
+# The payload is built on disk, never as a command-line argument: a real
+# scan's findings outgrow the kernel's 128 KiB per-argument limit (E2BIG —
+# seen on navi: 1663 packages, findings > 128 KiB, and curl shipped an
+# empty body for a 400). jq reads the report from the file; an unusable
+# report ships as the failure itself, never as a false "ok" that would
+# resolve findings (spec 5.4).
+TMP=$(mktemp)
+trap 'rm -f "$TMP"' EXIT
+
+if [ -s "$OUT" ] && jq -e '(.Results | length) > 0' "$OUT" >/dev/null 2>&1; then
+  jq -c -n \
+    --arg device "$DEVICE_ID" --arg scan "$SCAN_ID" --arg observed "$OBSERVED" --arg status "$STATUS" \
+    --slurpfile report "$OUT" \
+    '{schema_version: 1, device_id: $device, scan_id: $scan, observed_at: $observed,
+      target: "filesystem", status: $status,
+      findings: [$report[0].Results[]?.Vulnerabilities[]? | {
+        vulnerability_id: .VulnerabilityID,
+        package: .PkgName,
+        installed_version: .InstalledVersion,
+        fixed_version: (.FixedVersion // ""),      # never invent a fix
+        severity: .Severity,
+        url: .PrimaryURL,
+        aliases: (.Aliases // [])
+      }]}' > "$TMP"
+else
+  jq -c -n \
+    --arg device "$DEVICE_ID" --arg scan "$SCAN_ID" --arg observed "$OBSERVED" \
+    '{schema_version: 1, device_id: $device, scan_id: $scan, observed_at: $observed,
+      target: "filesystem", status: "error", findings: []}' > "$TMP"
+fi
 
 printf 'X-Device-Token: %s\n' "$(cat "$CONF/token")" |
-curl -fsS --max-time 60 -H @- -H 'Content-Type: application/json' -d "$BODY" "$URL/trivy"
+curl -fsS --max-time 300 -H @- -H 'Content-Type: application/json' -d @"$TMP" "$URL/trivy"
 ```
 
 `homelab-trivy.service` / `.timer`
@@ -434,10 +464,11 @@ ansible-playbook -i inventory.ini site.yml --ask-vault-pass
 Then in the Spire portal (signed in):
 
 - **Overview** — all four devices show `online`, with OS, architecture and agent version.
-- Stop one Pi (or its network): within ~3 minutes it turns `unreachable` and a
+- Stop one Pi (or its network): within ~3 minutes it turns `stale` and a
   `device_unreachable` alert appears. Power it back on: two heartbeats later it recovers.
-- **Device page** — heartbeats with drift flags, the `sshd` check result, and after the
-  first 04:00 run: the latest Trivy scan with findings, installed vs. fixed versions.
+- **Device page** — the latest heartbeat with its drift flag, the `sshd` check result, and the
+  latest Trivy scan with findings, installed vs. fixed versions — the deploy run ships one
+  scan immediately; the timer keeps it daily.
 - **Recent security events** — try `ssh` into a Pi with a wrong password once, then a correct
   one: `ssh.login_failed` (warning) and `ssh.login_success` (info) appear with device and time.
 

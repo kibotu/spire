@@ -19,12 +19,15 @@ final class Ingestion
     private const MAX_PACKAGES = 2000;
     private const MAX_CONTAINERS = 200;
     private const MAX_RUNTIMES = 50;
-    private const MAX_FINDINGS = 500;
+    /** Real machines ship thousands of findings: navi reported 11,566 on 2026-12-22. */
+    private const MAX_FINDINGS = 20000;
     private const MAX_PAYLOAD_BYTES = 16_384;
     private const MAX_LATENCY_MS = 600_000;
     private const ERROR_CATEGORIES = ['connection', 'timeout', 'http', 'auth', 'resource', 'other'];
     private const SEVERITIES = ['info', 'notice', 'warning', 'error', 'critical'];
-    private const TRIVY_SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+    /** Trivy's four grades plus UNKNOWN — findings its DB cannot classify (navi: 869 of them).
+     *  Shown as-is; inventing a grade would be worse (spec section 5.4). */
+    private const TRIVY_SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'UNKNOWN'];
 
     public function __construct(
         private readonly Db $db,

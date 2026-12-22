@@ -10,7 +10,7 @@ namespace Spire;
  */
 final class Api
 {
-    public const VERSION = '0.1.0';
+    public const VERSION = '0.2.0';
     public const BASE = '/api/v1';
 
     public readonly Router $router;
@@ -121,7 +121,6 @@ final class Api
             return new Response(200, [
                 'status' => 'ok',
                 'version' => self::VERSION,
-                'environment' => $this->config->get('app.environment'),
             ]);
         });
 
@@ -166,6 +165,19 @@ final class Api
             $write($q);
             $this->devices->purge($q->params['key']) || throw new HttpError(404, 'not_found', 'No such device.');
             return new Response(204);
+        });
+        // Trivy findings, admin side: filtered JSON, or the same data as report.md —
+        // the markdown is written for coding agents ("show only fixable, fix all now").
+        $r->add('GET', '/admin/trivy/findings', function (Request $q) use ($admin) {
+            $admin($q);
+            return new Response(200, $this->portal->findings($q->query));
+        });
+        $r->add('GET', '/admin/trivy/report.md', function (Request $q) use ($admin) {
+            $admin($q);
+            return new Response(200, $this->portal->report($q->query), [
+                'Content-Type' => 'text/markdown; charset=utf-8',
+                'Content-Disposition' => 'attachment; filename="report.md"',
+            ], true);
         });
         $r->add('GET', '/admin/alerts', function (Request $q) use ($admin) {
             $admin($q);

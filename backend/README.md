@@ -50,6 +50,8 @@ accepted — that is the offline-queue replay path — while far-future ones are
 | DELETE | `/admin/devices/{key}` | admin + CSRF | disable + revoke (data stays) |
 | DELETE | `/admin/devices/{key}/purge` | admin + CSRF | **hard delete**: device + all its data |
 | GET | `/admin/alerts` · `/admin/events` | admin | alert and event history |
+| GET | `/admin/trivy/findings` | admin | findings with filters: `severity` (comma list), `status` (`open`/`resolved`), `fixable=1`, `device`, `limit` (≤ 20000) |
+| GET | `/admin/trivy/report.md` | admin | same filters, downloads `report.md` — markdown for coding agents: fixable and no-fix sections, most severe first, package + fixed version + advisory per finding |
 | POST | `/admin/evaluate` | admin + CSRF | run the alert evaluator now |
 | POST | `/admin/expire` | admin + CSRF | run retention now |
 | POST | `/admin/migrate` | **service key only** | apply pending migrations |
@@ -101,7 +103,7 @@ types, lengths, enums, list caps.
 
 - Device tokens: 192 random bits, SHA-256 at rest (`device_credentials.token_hash`),
   lookups by hash index; rotation revokes the old credential in the same statement batch.
-- Ingestion: 1 MB body cap (413), per-device rate limit (429, always on), strict envelope
+- Ingestion: 8 MB body cap (413), per-device rate limit (429, always on), strict envelope
   validation, `device_mismatch` (403) when a token carries another device's id.
 - Trivy semantics: a finding resolves only via a **successful, same-target** scan; failed or
   partial scans resolve nothing; re-appearing findings reopen; missing fixed versions stay

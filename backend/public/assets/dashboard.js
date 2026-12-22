@@ -4,7 +4,7 @@ const POLL_MS = 30_000;
 
 const KEYS = {
     'devices-online': (d) => d.devices.online,
-    'devices-unreachable': (d) => d.devices.unreachable,
+    'devices-stale': (d) => d.devices.stale,
     'open-alerts': (d) => d.open_alerts,
     'open-findings': (d) => d.open_findings,
     'critical-findings': (d) => d.critical_findings,

@@ -18,7 +18,7 @@ $events = $portal->events(15);
 
 $body = '<section class="cards">'
     . '<div class="card" data-live="devices-online"><b>' . e($summary['devices']['online']) . '</b><span>devices online</span></div>'
-    . '<div class="card" data-live="devices-unreachable"><b>' . e($summary['devices']['unreachable']) . '</b><span>unreachable</span></div>'
+    . '<div class="card" data-live="devices-stale"><b>' . e($summary['devices']['stale']) . '</b><span>stale</span></div>'
     . '<div class="card" data-live="open-alerts"><b>' . e($summary['open_alerts']) . '</b><span>active alerts</span></div>'
     . '<div class="card" data-live="open-findings"><b>' . e($summary['open_findings']) . '</b><span>open findings</span></div>'
     . '<div class="card" data-live="critical-findings"><b>' . e($summary['critical_findings']) . '</b><span>critical findings</span></div>'
@@ -34,7 +34,7 @@ foreach ($devices as $d) {
     } elseif ((int)$d['online'] === 1) {
         $state = '<span class="badge ok">online</span>';
     } else {
-        $state = '<span class="badge bad">unreachable</span>';
+        $state = '<span class="badge bad">stale</span>';
     }
     $failing = (int)$d['failing_checks'] > 0 ? ' <span class="badge warn">' . e($d['failing_checks']) . ' failing</span>' : '';
     $body .= '<tr>'

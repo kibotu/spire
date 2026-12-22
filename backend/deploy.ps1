@@ -19,7 +19,8 @@ function ok   { param($msg) Write-Host "  [ok]  $msg" -ForegroundColor Green }
 function die  { param($msg) Write-Host "  [FAIL] $msg" -ForegroundColor Red; exit 1 }
 function need { param($tool, $how) if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { die "$tool is required ($how)" } }
 function code { curl.exe -s -o NUL -w '%{http_code}' $args }
-function api  { param($method, $url, $key) curl.exe -fsS --max-time 60 -H "X-API-Key: $key" -X $method $url }
+# The key goes in over stdin (-H @-): never in the process command line.
+function api  { param($method, $url, $key) ('X-API-Key: ' + $key) | curl.exe -fsS --max-time 60 -H '@-' -X $method $url }
 function secret { param($path)
     # SPIRE_ENV= (empty) turns the local overlay off: a deploy always uses production values.
     $v = (docker compose exec -T -e SPIRE_ENV= web php bin/secret.php $path) | Select-Object -First 1
@@ -67,6 +68,10 @@ $serviceKey = secret production.service_key
 if ($serviceKey.Length -lt 32) { die "secrets.yml has no production.service_key (php -r 'echo bin2hex(random_bytes(24));')" }
 $adminHash = secret production.admin_password_hash
 if (-not $adminHash) { die "production.admin_password_hash is empty - the portal would have no admin. Generate one: docker compose exec web php -r `"echo password_hash('your-password', PASSWORD_DEFAULT);`"" }
+$appEnv = secret app.environment
+if ($appEnv -eq 'local') { die "app.environment is 'local' - dev-login.php would be a passwordless admin on the live server" }
+# The helper dies when the key is missing, empty or undecodable (e.g. the sample's CHANGE-ME).
+secret app.encryption_key | Out-Null
 
 if ($runTests) {
     step 'Tests'
@@ -194,7 +199,8 @@ if ($LASTEXITCODE -eq 0) { Write-Host $evalOut } else { Write-Host 'skipped' }
 Write-Host ''
 
 step 'Verify'
-if ((code -H "X-API-Key: $serviceKey" "$baseUrl/api/v1/health") -ceq '200') { ok 'API health answers with the key' } else { die 'health check failed' }
+$healthWithKey = ('X-API-Key: ' + $serviceKey) | curl.exe -s -o NUL -w '%{http_code}' -H '@-' "$baseUrl/api/v1/health"
+if ($healthWithKey -ceq '200') { ok 'API health answers with the key' } else { die 'health check failed' }
 if ((code "$baseUrl/api/v1/health") -ceq '401') { ok 'health refuses anonymous callers' } else { die 'health is anonymous!' }
 $health = (api GET "$baseUrl/api/v1/health" $serviceKey) | ConvertFrom-Json
 if ($health.version) { ok "version $($health.version) is served" } else { die 'health payload has no version' }

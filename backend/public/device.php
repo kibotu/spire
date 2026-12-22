@@ -1,7 +1,8 @@
 <?php
 declare(strict_types=1);
 
-// Per-device detail: identity, heartbeats, services, metrics, containers, Trivy findings, events, alerts.
+// Per-device detail. Order is value: the scan findings (what needs patching) come
+// first, then health, then the context — heartbeat, containers, metrics, events, alerts.
 $root = dirname(__DIR__); // public/ sits directly under the app root
 require $root . '/vendor/autoload.php';
 require __DIR__ . '/_layout.php';
@@ -20,7 +21,7 @@ if ($device === null) {
 }
 
 $body = '<h2>' . e($device['name']) . ' <small>' . e($device['device_key']) . '</small> '
-    . ($device['enabled'] ? ($device['online'] ? '<span class="badge ok">online</span>' : '<span class="badge bad">unreachable</span>') : '<span class="badge muted">disabled</span>')
+    . ($device['enabled'] ? ($device['online'] ? '<span class="badge ok">online</span>' : '<span class="badge bad">stale</span>') : '<span class="badge muted">disabled</span>')
     . '</h2>';
 
 if ($device['enabled']) {
@@ -39,20 +40,98 @@ $body .= '<section class="cards">'
     . '<div class="card"><b>' . e($device['software_count']) . '</b><span>packages</span></div>'
     . '</section>';
 
-$body .= '<h2>Heartbeats <small class="muted">drift = server receipt minus device observation; large drift means a broken clock</small></h2>'
-    . '<div class="table-wrap"><table><thead><tr><th>Observed (device)</th><th>Received (server)</th><th>Drift</th><th>Agent</th><th>Boot</th></tr></thead><tbody>';
-foreach ($device['heartbeats'] as $hb) {
-    $drift = strtotime((string)$hb['received_at']) - strtotime((string)$hb['observed_at']);
-    $driftLabel = abs($drift) > 60 ? '<span class="badge warn">' . e($drift) . 's</span>' : e($drift) . 's';
-    $body .= '<tr><td>' . e($hb['observed_at']) . '</td><td>' . e($hb['received_at']) . '</td><td>' . $driftLabel . '</td><td>' . e($hb['agent_version']) . '</td><td><code>' . e($hb['boot_id']) . '</code></td></tr>';
+// The money is here: what needs patching. Findings arrive grouped (Portal::groupFindings):
+// one row per grade + package + version, the CVE IDs travelling with the row.
+if ($device['last_scan'] !== null) {
+    $findings = $device['open_findings'];
+    if ($findings === []) {
+        $body .= '<h2>Latest scan <small class="muted">' . e($device['last_scan']['scanner_version']) . ' / db ' . e($device['last_scan']['db_version']) . ' · ' . e($device['last_scan']['status']) . '</small></h2>'
+            . '<p class="muted">No open findings on this target.</p>';
+    } else {
+        $packages = count(array_unique(array_column($findings, 'package_name')));
+        $cves = array_sum(array_map('count', array_column($findings, 'vulnerabilities')));
+        $fixable = count(array_unique(array_column(array_filter($findings, fn(array $f): bool => $f['fixed_version'] !== ''), 'package_name')));
+        $body .= '<h2>Latest scan <small class="muted">' . e($device['last_scan']['scanner_version']) . ' / db ' . e($device['last_scan']['db_version']) . ' · ' . e($device['last_scan']['status']) . ' · one row per package</small></h2>'
+            . '<p class="digest"><b>' . e($packages) . '</b> packages · <b>' . e($cves) . '</b> open CVEs · <b>' . e($fixable) . '</b> fixable</p>'
+            // Search, severity chips and the hide-no-fix toggle all act on the data-*
+            // attributes below; findings.js does the DOM work. No JS: the full table.
+            . '<div class="findings-toolbar">'
+            . '<input type="search" data-findings-search placeholder="Search package or CVE" aria-label="Search findings">'
+            . '<span class="chips">';
+        foreach (['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'] as $sev) {
+            $body .= '<label class="chip sev-' . strtolower($sev) . '"><input type="checkbox" data-findings-severity value="' . $sev . '" checked>' . $sev . '</label>';
+        }
+        $body .= '<label class="chip"><input type="checkbox" data-findings-hidefixed checked>Hide packages with no known fix</label>'
+            . '</span>'
+            . '<span class="findings-count" data-findings-count aria-live="polite"></span>'
+            . '</div>'
+            . '<div class="table-wrap"><table class="findings-table" data-findings><thead><tr>'
+            . '<th data-sort="severity">Severity</th>'
+            . '<th data-sort="package">Package</th>'
+            . '<th data-sort="installed">Installed</th>'
+            . '<th data-sort="fixed">Fixed</th>'
+            . '<th data-sort="cves">CVEs</th>'
+            . '<th data-sort="cvss">CVSS</th>'
+            . '<th>Reference</th>'
+            . '<th data-sort="first">First seen</th>'
+            . '</tr></thead><tbody>';
+        foreach ($findings as $f) {
+            $ids = implode(', ', $f['vulnerabilities']);
+            $fixed = $f['fixed_version'] === '' ? '<span class="muted">no known fix</span>' : e($f['fixed_version']);
+            $ref = $f['url'] === '' || $f['url'] === null ? '—' : '<a href="' . e($f['url']) . '" rel="nofollow noopener">source</a>';
+            $body .= '<tr'
+                . ' data-severity="' . e($f['severity']) . '"'
+                . ' data-package="' . e($f['package_name']) . '"'
+                . ' data-installed="' . e($f['installed_version']) . '"'
+                . ' data-fixed="' . e($f['fixed_version']) . '"'
+                . ' data-cves="' . count($f['vulnerabilities']) . '"'
+                . ' data-cvss="' . e((string)($f['cvss'] ?? '')) . '"'
+                . ' data-first="' . e($f['first_seen_at']) . '"'
+                . ' data-fixable="' . ($f['fixed_version'] === '' ? '0' : '1') . '"'
+                . ' data-search="' . e(strtolower($f['package_name'] . ' ' . $ids . ' ' . $f['installed_version'])) . '"'
+                . '>'
+                . '<td>' . severityBadge((string)$f['severity']) . '</td>'
+                . '<td><code>' . e($f['package_name']) . '</code></td>'
+                . '<td>' . e($f['installed_version'] ?: '—') . '</td>'
+                . '<td>' . $fixed . '</td>'
+                . '<td><span class="badge warn">' . count($f['vulnerabilities']) . '</span> <code>' . e($ids) . '</code></td>'
+                . '<td>' . e($f['cvss'] ?? '—') . '</td>'
+                . '<td>' . $ref . '</td>'
+                . '<td>' . e($f['first_seen_at']) . '</td>'
+                . '</tr>';
+        }
+        $body .= '</tbody></table></div>'
+            . '<p class="muted" data-findings-empty hidden>No packages match.</p>'
+            . '<script src="/assets/findings.js"></script>';
+    }
+} else {
+    $body .= '<h2>Latest scan</h2><p class="muted">No scan reported for this device yet.</p>';
 }
-$body .= '</tbody></table></div>';
 
 $body .= '<h2>Services</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Enabled</th><th>Last check</th><th>Status</th><th>Latency</th><th>Checked at</th></tr></thead><tbody>';
 foreach ($device['services'] as $svc) {
     $status = $svc['last_status'] === null ? '<span class="badge muted">no checks</span>'
         : ($svc['last_status'] === 'ok' ? '<span class="badge ok">ok</span>' : '<span class="badge bad">error</span>');
     $body .= '<tr><td><code>' . e($svc['name']) . '</code></td><td>' . ($svc['enabled'] ? 'yes' : 'no') . '</td><td></td><td>' . $status . '</td><td>' . e($svc['last_latency_ms'] ?? '—') . '</td><td>' . e($svc['last_checked_at'] ?? '—') . '</td></tr>';
+}
+$body .= '</tbody></table></div>';
+
+if ($device['containers'] !== []) {
+    $body .= '<h2>Containers</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Image</th><th>Tag</th><th>Digest</th><th>State</th><th>Health</th><th>Restarts</th></tr></thead><tbody>';
+    foreach ($device['containers'] as $c) {
+        $stateClass = $c['state'] === 'running' ? 'ok' : ($c['state'] === 'exited' ? 'muted' : 'warn');
+        $health = $c['health'] === null ? '—' : ($c['health'] === 'healthy' ? '<span class="badge ok">healthy</span>' : '<span class="badge bad">' . e($c['health']) . '</span>');
+        $body .= '<tr><td>' . e($c['name']) . '</td><td><code>' . e($c['image']) . '</code></td><td>' . e($c['tag']) . '</td><td><code>' . e($c['digest'] ?: '—') . '</code></td><td><span class="badge ' . $stateClass . '">' . e($c['state']) . '</span></td><td>' . $health . '</td><td>' . e($c['restart_count']) . '</td></tr>';
+    }
+    $body .= '</tbody></table></div>';
+}
+
+$body .= '<h2>Latest heartbeat <small class="muted">drift = server receipt minus device observation; large drift means a broken clock</small></h2>'
+    . '<div class="table-wrap"><table><thead><tr><th>Observed (device)</th><th>Received (server)</th><th>Drift</th><th>Agent</th><th>Boot</th></tr></thead><tbody>';
+foreach ($device['heartbeats'] as $hb) {
+    $drift = strtotime((string)$hb['received_at']) - strtotime((string)$hb['observed_at']);
+    $driftLabel = abs($drift) > 60 ? '<span class="badge warn">' . e($drift) . 's</span>' : e($drift) . 's';
+    $body .= '<tr><td>' . e($hb['observed_at']) . '</td><td>' . e($hb['received_at']) . '</td><td>' . $driftLabel . '</td><td>' . e($hb['agent_version']) . '</td><td><code>' . e($hb['boot_id']) . '</code></td></tr>';
 }
 $body .= '</tbody></table></div>';
 
@@ -67,33 +146,6 @@ if ($latest !== []) {
         $body .= '<tr><td><code>' . e($m['metric_name']) . '</code></td><td>' . e($m['value']) . '</td><td>' . e($m['observed_at']) . '</td></tr>';
     }
     $body .= '</tbody></table></div>';
-}
-
-if ($device['containers'] !== []) {
-    $body .= '<h2>Containers</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Image</th><th>Tag</th><th>Digest</th><th>State</th><th>Health</th><th>Restarts</th></tr></thead><tbody>';
-    foreach ($device['containers'] as $c) {
-        $stateClass = $c['state'] === 'running' ? 'ok' : ($c['state'] === 'exited' ? 'muted' : 'warn');
-        $health = $c['health'] === null ? '—' : ($c['health'] === 'healthy' ? '<span class="badge ok">healthy</span>' : '<span class="badge bad">' . e($c['health']) . '</span>');
-        $body .= '<tr><td>' . e($c['name']) . '</td><td><code>' . e($c['image']) . '</code></td><td>' . e($c['tag']) . '</td><td><code>' . e($c['digest'] ?: '—') . '</code></td><td><span class="badge ' . $stateClass . '">' . e($c['state']) . '</span></td><td>' . $health . '</td><td>' . e($c['restart_count']) . '</td></tr>';
-    }
-    $body .= '</tbody></table></div>';
-}
-
-if ($device['last_scan'] !== null) {
-    $body .= '<h2>Latest scan <small class="muted">' . e($device['last_scan']['scanner_version']) . ' / db ' . e($device['last_scan']['db_version']) . ' · ' . e($device['last_scan']['status']) . '</small></h2>';
-    if ($device['open_findings'] === []) {
-        $body .= '<p class="muted">No open findings on this target.</p>';
-    } else {
-        $body .= '<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Vulnerability</th><th>Package</th><th>Installed</th><th>Fixed</th><th>CVSS</th><th>Reference</th><th>First seen</th></tr></thead><tbody>';
-        foreach ($device['open_findings'] as $f) {
-            $fixed = $f['fixed_version'] === '' ? '<span class="muted">no known fix</span>' : e($f['fixed_version']);
-            $ref = $f['url'] === '' || $f['url'] === null ? '—' : '<a href="' . e($f['url']) . '" rel="nofollow noopener">source</a>';
-            $body .= '<tr><td>' . severityBadge((string)$f['severity']) . '</td><td><code>' . e($f['vulnerability_id']) . '</code></td><td><code>' . e($f['package_name']) . '</code></td><td>' . e($f['installed_version'] ?: '—') . '</td><td>' . $fixed . '</td><td>' . e($f['cvss'] ?? '—') . '</td><td>' . $ref . '</td><td>' . e($f['first_seen_at']) . '</td></tr>';
-        }
-        $body .= '</tbody></table></div>';
-    }
-} else {
-    $body .= '<h2>Latest scan</h2><p class="muted">No scan reported for this device yet.</p>';
 }
 
 if ($device['events'] !== []) {

@@ -38,7 +38,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $loginGuard->recordSuccess($ip); // a working login clears the failure counters
             $session = $sessions->create($_SERVER['HTTP_USER_AGENT'] ?? null, $_COOKIE[Sessions::COOKIE] ?? null);
             $audit->write('admin', 'login.ok', $email);
-            foreach ($sessions->loginCookies($session, !empty($_SERVER['HTTPS'])) as $cookie) {
+            foreach ($sessions->loginCookies($session, is_https()) as $cookie) {
                 header('Set-Cookie: ' . $cookie, false);
             }
             header('Location: ' . $next, false);
@@ -52,7 +52,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 // Fresh guard cookie for the form (or after a failed attempt): random, short-lived, not HttpOnly.
 $guardValue = bin2hex(random_bytes(16));
-header('Set-Cookie: ' . Cookies::set('spire_login_guard', $guardValue, 600, !empty($_SERVER['HTTPS']), '/', httpOnly: false));
+header('Set-Cookie: ' . Cookies::set('spire_login_guard', $guardValue, 600, is_https(), '/', httpOnly: false));
 
 $messages = [
     'invalid' => 'Email or password is wrong.',

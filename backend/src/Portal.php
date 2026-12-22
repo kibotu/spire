@@ -16,16 +16,16 @@ final class Portal
         $counts = $this->db->one(
             'SELECT COUNT(*) total,
                 SUM(last_seen_at > DATE_SUB(NOW(), INTERVAL ' . self::STALE_AFTER . ' SECOND)) online,
-                SUM(last_seen_at IS NOT NULL AND last_seen_at <= DATE_SUB(NOW(), INTERVAL ' . self::STALE_AFTER . ' SECOND)) unreachable
+                SUM(last_seen_at IS NOT NULL AND last_seen_at <= DATE_SUB(NOW(), INTERVAL ' . self::STALE_AFTER . ' SECOND)) stale
              FROM {p}devices WHERE enabled = 1'
-        ) ?? ['total' => 0, 'online' => 0, 'unreachable' => 0];
+        ) ?? ['total' => 0, 'online' => 0, 'stale' => 0];
         return [
             'version' => Api::VERSION,
             'generated_at' => gmdate('Y-m-d H:i:s'),
             'devices' => [
                 'total' => (int)$counts['total'],
                 'online' => (int)$counts['online'],
-                'unreachable' => (int)$counts['unreachable'],
+                'stale' => (int)$counts['stale'],
             ],
             'open_alerts' => (int)$this->db->one("SELECT COUNT(*) n FROM {p}alerts WHERE status = 'open'")['n'],
             'open_findings' => (int)$this->db->one("SELECT COUNT(*) n FROM {p}trivy_findings WHERE status = 'open'")['n'],
@@ -40,7 +40,7 @@ final class Portal
     public function devices(): array
     {
         return $this->db->all(
-            'SELECT d.device_key, d.name, d.role, d.hostname, d.os, d.architecture, d.agent_version, d.enabled,
+            'SELECT d.device_key, d.name, d.role, d.hostname, d.os, d.os_version, d.architecture, d.agent_version, d.enabled,
                 d.first_seen_at, d.last_seen_at,
                 (d.last_seen_at > DATE_SUB(NOW(), INTERVAL ' . self::STALE_AFTER . ' SECOND)) AS online,
                 (SELECT COUNT(*) FROM {p}service_checks sc WHERE sc.device_id = d.id AND sc.status = \'error\'
@@ -88,18 +88,174 @@ final class Portal
         return $this->db->all($sql . ' ORDER BY e.observed_at DESC, e.id DESC LIMIT ' . max(1, min($limit, 200)), $params);
     }
 
+    /** Trivy grades as stored, UNKNOWN included (migration 007). */
+    private const TRIVY_SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'UNKNOWN'];
+
+    /**
+     * Findings for GET /admin/trivy/findings: filters are validated here, most severe first.
+     * @return array{items: list<array<string,mixed>>, total: int, limit: int, filters: string}
+     */
+    public function findings(array $query): array
+    {
+        [$where, $params, $limit, $label] = $this->findingFilters($query);
+        $items = $this->db->all(
+            "SELECT f.vulnerability_id, f.aliases, f.target, f.package_name, f.installed_version, f.fixed_version,
+                f.severity, f.cvss, f.url, f.first_seen_at, f.last_seen_at,
+                d.device_key, d.os, d.os_version, d.architecture
+             FROM {p}trivy_findings f
+             JOIN {p}devices d ON d.id = f.device_id
+             WHERE $where
+             ORDER BY FIELD(f.severity, 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'), f.package_name
+             LIMIT $limit",
+            $params,
+        );
+        $total = (int)$this->db->one(
+            "SELECT COUNT(*) n FROM {p}trivy_findings f JOIN {p}devices d ON d.id = f.device_id WHERE $where",
+            $params,
+        )['n'];
+        return ['items' => $items, 'total' => $total, 'limit' => $limit, 'filters' => $label];
+    }
+
+    /**
+     * The same data as a downloadable report.md, written for coding agents: fixable findings
+     * first so "show only fixable and fix all now" has one ordered list to work through.
+     */
+    public function report(array $query): string
+    {
+        $data = $this->findings($query);
+        $items = $data['items'];
+        $fixable = array_values(array_filter($items, fn(array $f): bool => $f['fixed_version'] !== ''));
+        $unfixed = array_values(array_filter($items, fn(array $f): bool => $f['fixed_version'] === ''));
+
+        $md = "# Trivy findings report\n\n";
+        $md .= '- Generated: ' . gmdate('Y-m-d H:i:s') . " UTC\n";
+        $md .= '- Filters: ' . $data['filters'] . "\n";
+        $md .= '- Matching findings: ' . $data['total'];
+        if (count($items) < $data['total']) {
+            $md .= ' (showing the first ' . count($items) . ' — raise ?limit= for the rest)';
+        }
+        $md .= "\n\n";
+        if ($items === []) {
+            return $md . "No findings match these filters.\n";
+        }
+        $md .= "## How to use this report\n\n"
+            . "1. Work top to bottom — most severe first.\n"
+            . "2. Under *Fix now*: upgrade the package to at least the fixed version named for it.\n"
+            . "3. Under *No fix reported*: there is no version to upgrade to — read the advisory for a workaround or wait for a release.\n"
+            . "4. After fixing, re-run the scan and ship it: a finding closes when the next successful scan stops reporting it.\n\n";
+        $md .= $this->findingSection('Fix now', $fixable, true);
+        $md .= $this->findingSection('No fix reported', $unfixed, false);
+        return $md;
+    }
+
+    /** One report section: a heading, what to do about it, then one block per finding. */
+    private function findingSection(string $title, array $items, bool $fixable): string
+    {
+        if ($items === []) {
+            return '';
+        }
+        $md = "## $title — " . count($items) . "\n\n";
+        $md .= $fixable
+            ? "Upgrade the package to at least the fixed version.\n\n"
+            : "No fixed version reported — check the advisory for a workaround.\n\n";
+        foreach ($items as $i => $f) {
+            $device = trim("{$f['device_key']} {$f['os']} {$f['os_version']} {$f['architecture']}");
+            $md .= '### ' . ($i + 1) . ". {$f['severity']} · {$f['package_name']} · $device\n\n";
+            $ids = [$f['vulnerability_id']];
+            foreach ((array)json_decode((string)$f['aliases'], true) as $alias) {
+                $ids[] = (string)$alias;
+            }
+            $md .= '- IDs: ' . implode(', ', $ids) . "\n";
+            $md .= '- Target: ' . $f['target'] . "\n";
+            $md .= '- Version: ' . ($f['installed_version'] === '' ? '(not reported)' : $f['installed_version'])
+                . ($f['fixed_version'] !== '' ? ' → ' . $f['fixed_version'] : '') . "\n";
+            if ($f['cvss'] !== null) {
+                $md .= '- CVSS: ' . $f['cvss'] . "\n";
+            }
+            if ($f['url'] !== null && $f['url'] !== '') {
+                $md .= '- Advisory: <' . $f['url'] . ">\n";
+            }
+            if ($fixable) {
+                $md .= '- Action: upgrade `' . $f['package_name'] . '` to >= `' . $f['fixed_version'] . "`\n";
+            }
+            $md .= "\n";
+        }
+        return $md;
+    }
+
+    /**
+     * Filter parsing shared by findings() and report(): severity list, status, fixable, device, limit.
+     * @return array{0: string, 1: list<mixed>, 2: int, 3: string} WHERE fragment, params, limit, human label
+     */
+    private function findingFilters(array $query): array
+    {
+        $where = [];
+        $params = [];
+        $label = [];
+
+        $severity = strtoupper(trim((string)($query['severity'] ?? '')));
+        if ($severity !== '') {
+            $list = array_values(array_filter(array_map('trim', explode(',', $severity))));
+            if ($list === []) {
+                throw new HttpError(422, 'validation_failed', '"severity" must list at least one grade.');
+            }
+            foreach ($list as $sev) {
+                if (!in_array($sev, self::TRIVY_SEVERITIES, true)) {
+                    throw new HttpError(422, 'validation_failed', '"severity" must be a comma-separated list of: ' . implode(', ', self::TRIVY_SEVERITIES) . '.');
+                }
+            }
+            $where[] = 'f.severity IN (' . implode(',', array_fill(0, count($list), '?')) . ')';
+            $params = array_merge($params, $list);
+            $label[] = 'severity=' . implode(',', $list);
+        }
+
+        $status = (string)($query['status'] ?? 'open');
+        if (!in_array($status, ['open', 'resolved'], true)) {
+            throw new HttpError(422, 'validation_failed', '"status" must be open or resolved.');
+        }
+        $where[] = 'f.status = ?';
+        $params[] = $status;
+        $label[] = 'status=' . $status;
+
+        $fixable = strtolower((string)($query['fixable'] ?? ''));
+        if ($fixable !== '' && !in_array($fixable, ['1', 'true'], true)) {
+            throw new HttpError(422, 'validation_failed', '"fixable" must be 1 or true.');
+        }
+        if ($fixable !== '') {
+            $where[] = "f.fixed_version <> ''";
+            $label[] = 'fixable';
+        }
+
+        $deviceKey = trim((string)($query['device'] ?? ''));
+        if ($deviceKey !== '') {
+            // An unknown device key is a typo, not an empty result — say so.
+            if ($this->db->one('SELECT id FROM {p}devices WHERE device_key = ?', [$deviceKey]) === null) {
+                throw new HttpError(404, 'not_found', 'No such device.');
+            }
+            $where[] = 'd.device_key = ?';
+            $params[] = $deviceKey;
+            $label[] = 'device=' . $deviceKey;
+        }
+
+        return [implode(' AND ', $where), $params, max(1, min((int)($query['limit'] ?? 200), 20000)), implode('; ', $label)];
+    }
+
     /** Everything the per-device page shows, or null for an unknown key. @return array<string,mixed>|null */
     public function device(string $deviceKey): ?array
     {
-        $device = $this->db->one('SELECT * FROM {p}devices WHERE device_key = ?', [$deviceKey]);
+        $device = $this->db->one(
+            // Last-seen is compared in SQL like everywhere else: last_seen_at is UTC, the PHP timezone is whatever the host set.
+            'SELECT *, (last_seen_at > DATE_SUB(NOW(), INTERVAL ' . self::STALE_AFTER . ' SECOND)) AS fresh FROM {p}devices WHERE device_key = ?',
+            [$deviceKey],
+        );
         if ($device === null) {
             return null;
         }
         $id = (int)$device['id'];
         return $device + [
-            'online' => (bool)$device['enabled'] && $device['last_seen_at'] !== null && strtotime((string)$device['last_seen_at']) > time() - self::STALE_AFTER,
+            'online' => (bool)$device['enabled'] && (bool)$device['fresh'],
             'heartbeats' => $this->db->all(
-                'SELECT observed_at, received_at, agent_version, boot_id FROM {p}heartbeats WHERE device_id = ? ORDER BY observed_at DESC LIMIT 10',
+                'SELECT observed_at, received_at, agent_version, boot_id FROM {p}heartbeats WHERE device_id = ? ORDER BY observed_at DESC LIMIT 1',
                 [$id],
             ),
             'services' => $this->db->all(
@@ -123,12 +279,17 @@ final class Portal
                 'SELECT scan_id, target, scanner_version, db_version, status, started_at, finished_at FROM {p}trivy_scans WHERE device_id = ? ORDER BY id DESC LIMIT 1',
                 [$id],
             ),
-            'open_findings' => $this->db->all(
+            // UNKNOWN sorts last: unclassified findings must not push the
+            // classified ones out of the top-100 view (FIELD() gives unknown
+            // values 0, which would sort them first). The rows then collapse
+            // into one line per grade + package + version pair — a package with
+            // a dozen CVEs is one row, the IDs travel with it.
+            'open_findings' => $this->groupFindings($this->db->all(
                 "SELECT vulnerability_id, package_name, installed_version, fixed_version, severity, cvss, url, first_seen_at, last_seen_at
                  FROM {p}trivy_findings WHERE device_id = ? AND status = 'open'
-                 ORDER BY FIELD(severity, 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW'), package_name LIMIT 100",
+                 ORDER BY FIELD(severity, 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'), package_name LIMIT 100",
                 [$id],
-            ),
+            )),
             'events' => $this->events(20, $deviceKey),
             'alerts' => $this->db->all(
                 'SELECT r.name AS rule, a.service_name, a.status, a.detail, a.opened_at, a.resolved_at
@@ -137,5 +298,40 @@ final class Portal
                 [$id],
             ),
         ];
+    }
+
+    /**
+     * One row per grade + package + version pair: a package with a dozen CVEs (the
+     * hplip rows on navi) collapses to a single line and the IDs travel with it.
+     * The worst score, the oldest sighting and the freshest scan carry over.
+     * @return list<array<string,mixed>>
+     */
+    private function groupFindings(array $rows): array
+    {
+        $groups = [];
+        foreach ($rows as $row) {
+            $id = (string)$row['vulnerability_id'];
+            $key = implode('|', [(string)$row['severity'], (string)$row['package_name'], (string)$row['installed_version'], (string)$row['fixed_version']]);
+            if (!isset($groups[$key])) {
+                unset($row['vulnerability_id']);
+                $row['vulnerabilities'] = [];
+                $groups[$key] = $row;
+            }
+            $groups[$key]['vulnerabilities'][] = $id;
+            if ($row['cvss'] !== null && ($groups[$key]['cvss'] === null || (float)$row['cvss'] > (float)$groups[$key]['cvss'])) {
+                $groups[$key]['cvss'] = $row['cvss'];
+            }
+            // DATETIME strings share one format: lexicographic is chronological.
+            if ($row['first_seen_at'] < $groups[$key]['first_seen_at']) {
+                $groups[$key]['first_seen_at'] = $row['first_seen_at'];
+            }
+            if ($row['last_seen_at'] > $groups[$key]['last_seen_at']) {
+                $groups[$key]['last_seen_at'] = $row['last_seen_at'];
+            }
+            if ($groups[$key]['url'] === '' || $groups[$key]['url'] === null) {
+                $groups[$key]['url'] = $row['url'];
+            }
+        }
+        return array_values($groups);
     }
 }

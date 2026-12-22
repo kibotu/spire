@@ -17,6 +17,12 @@ function safeNext(?string $next): string
     return '/';
 }
 
+// A TLS-terminating proxy may leave $_SERVER['HTTPS'] unset; trust it when it says https.
+function is_https(): bool
+{
+    return !empty($_SERVER['HTTPS']) || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+}
+
 /** Redirects to the login page when no live session cookie is present. */
 function require_session(Spire\Config $config, Spire\Db $db): Spire\Sessions
 {

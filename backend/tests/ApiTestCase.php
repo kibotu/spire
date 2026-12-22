@@ -48,7 +48,6 @@ abstract class ApiTestCase extends TestCase
             array_change_key_case($headers),
             $body === null ? '' : json_encode($body, JSON_THROW_ON_ERROR),
             '127.0.0.1',
-            false,
             $cookies,
         ));
         return [$res->status, json_decode(json_encode($res->body), true) ?? []];

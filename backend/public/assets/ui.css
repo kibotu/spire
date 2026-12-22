@@ -146,6 +146,34 @@ a { color: var(--accent); }
 /* Tables scroll sideways on narrow screens instead of squashing. */
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 
+/* Findings toolbar (device.php): search, severity chips, hide-no-fix, live count. */
+.findings-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.4rem 0 0.8rem; }
+.findings-toolbar input[type="search"] {
+    flex: 1 1 160px; min-width: 130px;
+    padding: 0.5rem 0.7rem; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--text); font: inherit;
+}
+.chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.chip {
+    display: inline-flex; align-items: center; gap: 0.3rem;
+    padding: 0.45rem 0.7rem; border: 1px solid var(--line); border-radius: 999px;
+    background: var(--panel); font-size: 0.8rem; cursor: pointer;
+}
+.chip input { accent-color: var(--accent); }
+.chip:has(input:not(:checked)) { opacity: 0.55; }
+.chip.sev-critical { color: var(--bad); }
+.chip.sev-high { color: var(--warn); }
+.chip.sev-medium { color: var(--accent); }
+.chip.sev-low, .chip.sev-unknown { color: var(--muted); }
+.findings-count { margin-left: auto; font-size: 0.8rem; color: var(--muted); }
+.digest { margin: 0 0 0.3rem; font-size: 0.9rem; color: var(--muted); }
+.digest b { color: var(--text); font-weight: 600; }
+
+/* Click-to-sort headers: the arrow is the aria-sort state, nothing else. */
+th[data-sort] { cursor: pointer; white-space: nowrap; }
+th[aria-sort="ascending"]::after { content: " ▲"; font-size: 0.7em; }
+th[aria-sort="descending"]::after { content: " ▼"; font-size: 0.7em; }
+
 @media (max-width: 768px) {
     html { -webkit-text-size-adjust: 100%; }
     /* A readable minimum column width: narrow phones swipe the table instead of crushing it. */

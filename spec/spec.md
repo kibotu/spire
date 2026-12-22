@@ -177,7 +177,7 @@ Do not give the remote portal direct access to the Docker socket. The local coll
 - Recovery: mark healthy after 2 consecutive successful checks.
 - Record check result, latency, error category, collector timestamp, and server receipt timestamp.
 - Detect clock drift and flag timestamps that are materially out of sync.
-- Do not interpret a missing report as proof of shutdown; label it **unreachable / heartbeat missing**.
+- Do not interpret a missing report as proof of shutdown, and do not claim reachability the server cannot measure (devices report outbound only); label it **stale — no recent heartbeat**.
 
 Suggested checks:
 
@@ -530,7 +530,7 @@ Retention is a privacy and storage decision. DNS and network history can be sens
 
 ### Overview
 
-- Device online/offline/unreachable counts.
+- Device online/stale counts (stale = no heartbeat past the threshold).
 - Service health summary.
 - Active alerts by severity.
 - New critical/high vulnerabilities.
@@ -543,7 +543,7 @@ Retention is a privacy and storage decision. DNS and network history can be sens
 Per-device detail page:
 
 - Host identity, role, OS, architecture, agent version.
-- Last heartbeat and heartbeat history.
+- Last heartbeat.
 - CPU, memory, disk, temperature, uptime.
 - Services and current check results.
 - Installed software/runtime versions.

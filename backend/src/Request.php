@@ -5,8 +5,9 @@ namespace Spire;
 
 final class Request
 {
-    /** Largest body we read. Ingestion batches are JSON a few hundred KB at most; this only bounds memory (spec §6). */
-    public const MAX_BODY = 1024 * 1024;
+    /** Largest body we read; bounds memory (spec §6). Real Trivy reports run MB-scale —
+     *  navi shipped 11,566 findings (~3 MB) on 2026-12-22 — so this is a guard rail. */
+    public const MAX_BODY = 8 * 1024 * 1024;
 
     /** @param array<string,mixed> $query @param array<string,string> $headers @param array<string,string> $params */
     public function __construct(
@@ -16,7 +17,6 @@ final class Request
         public readonly array $headers = [],
         public readonly string $rawBody = '',
         public readonly string $ip = '0.0.0.0',
-        public readonly bool $secure = false,
         /** @var array<string,string> */
         public readonly array $cookies = [],
         public array $params = [],
@@ -42,7 +42,6 @@ final class Request
             $headers,
             (string)file_get_contents('php://input', false, null, 0, self::MAX_BODY + 1),
             $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0',
-            !empty($_SERVER['HTTPS']) || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https',
             array_filter($_COOKIE, 'is_string'),
         );
     }

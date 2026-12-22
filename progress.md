@@ -122,6 +122,24 @@ are tracked at the bottom.
     `docker compose exec web php -r "echo password_hash('your-password', PASSWORD_DEFAULT);"`,
     paste it into `production.admin_password_hash`, and redeploy. (The error message
     stays deliberately generic — email and password failures look identical on purpose.)
+  - **Trivy findings query + agent report (2026-12-22, owner request)**: the trivy data
+    is now readable with filters — `GET /admin/trivy/findings` (JSON; `severity` comma
+    list, `status`, `fixable=1`, `device`, `limit`) and `GET /admin/trivy/report.md`,
+    the same data as a downloadable markdown report written for coding agents
+    ("show only fixable findings, fix all now"): fixable-first sections, one ordered
+    list with package, installed → fixed version, CVSS and advisory per finding.
+    Device tokens stay out; the read-only api key may read. Covered by `TrivyTest`
+    (suite 75 tests, 303 assertions, green).
+  - **Device dashboard, findings table (2026-12-22, owner request)**: the per-device page
+    now leads with the scan — digest line (packages · open CVEs · fixable), then one row
+    per package with search (package/CVE/version), severity chips, a hide-no-known-fix
+    toggle (on by default) and click-to-sort columns. All of it is client-side DOM work
+    over data-* attributes (`public/assets/findings.js`, ~70 lines, no framework); with
+    JS off the full table still renders. Sections reordered most-valuable-first: scan →
+    services → containers → heartbeat → metrics → events → alerts. Latent bug fixed
+    along the way: `Portal::devices()` never selected `os_version`, so every overview
+    row emitted a PHP warning (production's display_errors hid it). Verified in Chrome:
+    search, chips, hide-toggle, sorting, pluralisation; suite 76 tests, 312 assertions.
   - **Deploy robustness (2026-12-22):** the lftp upload in `deploy.ps1` had no timeout —
     this connection wedged twice during setup (a dead session, no error at all), and one
     such wedge would freeze the deploy forever with no output. The upload now runs in a
