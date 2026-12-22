@@ -1,0 +1,32 @@
+# Local mirror of production. Credentials match the `local:` block in secrets.yml.
+# Ports differ from PingPongMap's mirror (18080/33081) so both can run side by side.
+# `name` keeps project, containers, image and volume out of PingPongMap's `backend-*` names.
+name: spire
+services:
+  db:
+    image: mariadb:10.11
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: spire
+      MARIADB_USER: spire
+      MARIADB_PASSWORD: spire
+    ports: ["33082:3306"]
+    volumes:
+      - dbdata:/var/lib/mysql
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb-admin ping -h localhost -uroot -proot --silent"]
+      interval: 3s
+      retries: 30
+  web:
+    build: ./docker
+    environment:
+      SPIRE_ENV: local
+      SPIRE_DB_HOST: db
+      SPIRE_DB_PORT: "3306"
+    ports: ["18081:80"]
+    volumes: [".:/var/www/spire"]
+    depends_on:
+      db: { condition: service_healthy }
+volumes:
+  dbdata:

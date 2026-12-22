@@ -1,0 +1,166 @@
+/* Spire portal — one stylesheet, light and dark, no framework. */
+
+:root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --text: #1a1d21;
+    --muted: #6a7078;
+    --line: #d9dee3;
+    --accent: #2563eb;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --bad: #dc2626;
+    --radius: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #101418;
+        --panel: #181d23;
+        --text: #e6e8ea;
+        --muted: #9aa3ad;
+        --line: #2a323b;
+        --accent: #60a5fa;
+        --ok: #4ade80;
+        --warn: #fbbf24;
+        --bad: #f87171;
+    }
+}
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+header.top {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    padding: 0.9rem 1.4rem;
+    border-bottom: 1px solid var(--line);
+}
+
+header.top .brand {
+    font-weight: 700;
+    font-size: 1.15rem;
+    color: var(--text);
+    text-decoration: none;
+}
+
+header.top nav { display: flex; gap: 0.8rem; margin-left: auto; }
+header.top nav a { color: var(--accent); text-decoration: none; font-size: 0.9rem; }
+header.top .spacer { flex: 1; }
+
+main { padding: 1.2rem 1.4rem 2.4rem; max-width: 1200px; margin: 0 auto; }
+
+h1, h2 { font-size: 1.05rem; margin: 1.4rem 0 0.6rem; }
+h2 small { font-weight: 400; color: var(--muted); font-size: 0.8rem; }
+
+.muted { color: var(--muted); }
+
+/* Count cards */
+.cards { display: flex; flex-wrap: wrap; gap: 0.7rem; margin: 0.8rem 0; }
+.card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 0.7rem 1rem;
+    min-width: 130px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+}
+.card b { font-size: 1.6rem; line-height: 1; }
+.card span { color: var(--muted); font-size: 0.8rem; }
+
+/* Tables */
+table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+    font-size: 0.85rem;
+}
+th, td { text-align: left; padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+th { font-weight: 600; color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+code { font-family: ui-monospace, Consolas, monospace; font-size: 0.8em; }
+a { color: var(--accent); }
+
+/* Badges and state */
+.badge {
+    display: inline-block;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    border: 1px solid;
+}
+.badge.ok { color: var(--ok); border-color: var(--ok); }
+.badge.warn { color: var(--warn); border-color: var(--warn); }
+.badge.bad { color: var(--bad); border-color: var(--bad); }
+.badge.muted { color: var(--muted); border-color: var(--line); }
+
+/* Login */
+.login-card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    max-width: 380px;
+    margin: 2rem auto;
+    padding: 1.4rem;
+}
+.login-card label { display: block; margin-bottom: 0.8rem; font-size: 0.85rem; color: var(--muted); }
+.login-card input {
+    width: 100%;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    margin-top: 0.25rem;
+}
+.btn {
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 0.7rem 1.2rem;
+    min-height: 44px; /* touch target */
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+.btn.danger { background: var(--bad); }
+.toolbar { margin: 0.9rem 0; }
+.form-error { color: var(--bad); font-size: 0.85rem; }
+
+/* Tables scroll sideways on narrow screens instead of squashing. */
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+@media (max-width: 768px) {
+    html { -webkit-text-size-adjust: 100%; }
+    /* A readable minimum column width: narrow phones swipe the table instead of crushing it. */
+    .table-wrap table { min-width: 560px; }
+    .cards .card { flex: 1 1 45%; }
+    header.top { padding: 0.7rem 1rem; }
+    main { padding: 0.9rem 1rem 2rem; }
+    th, td { padding: 0.45rem 0.55rem; }
+}
+
+footer {
+    padding: 1rem 1.4rem;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 0.8rem;
+    text-align: center;
+}
+footer a { color: var(--accent); }

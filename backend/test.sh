@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# PHPUnit inside the container production is mirrored by, then a smoke test through Apache + .htaccess.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+./run.sh >/dev/null
+docker compose exec -T web vendor/bin/phpunit "$@"
+
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+check() { [[ "$1" == "$2" ]] && echo "  ok   $3" || { echo "  FAIL $3 (got $1, want $2)"; exit 1; }; }
+echo "smoke (http://localhost:18081)"
+check "$(code -X POST localhost:18081/api/v1/heartbeat)" 401 "heartbeat without a device token"
+check "$(code localhost:18081/secrets.yml)" 403 "secrets.yml is denied"
+check "$(code localhost:18081/)" 302 "portal gated when signed out"
+check "$(code localhost:18081/login.php)" 200 "login page answers"
+check "$(curl -s localhost:18081/login.php | grep -c 'dashboard.js')" 0 "the login page loads no portal JS (it would poll the guarded API and bounce)"
+
+API_KEY=$(docker compose exec -T web php bin/secret.php production.api_key)
+SERVICE_KEY=$(docker compose exec -T web php bin/secret.php production.service_key)
+check "$(code localhost:18081/api/v1/health)" 401 "health refuses anonymous callers"
+check "$(code -H "X-API-Key: $API_KEY" localhost:18081/api/v1/health)" 200 "health answers with the api key"
+check "$(code -X POST -H "X-API-Key: $API_KEY" localhost:18081/api/v1/admin/devices)" 403 "the read-only api key cannot provision devices"
+JAR=$(mktemp); trap 'rm -f "$JAR"' EXIT
+# The local mirror signs in without a password (dev-login refuses in production).
+curl -s -o /dev/null -c "$JAR" localhost:18081/dev-login.php
+check "$(code -b "$JAR" localhost:18081/)" 200 "portal after dev sign-in"
+check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'Spire v')" 1 "the footer carries the version"
+check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'dashboard.js')" 1 "signed-in pages load the portal JS"
+check "$(code -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{"name":"smoke"}' localhost:18081/api/v1/admin/devices)" 403 "session write without CSRF refused"
+CSRF=$(awk '$6=="spire_csrf"{print $7}' "$JAR")
+check "$(code -b "$JAR" -X POST -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' -d '{"name":"smoke"}' localhost:18081/api/v1/admin/devices)" 201 "session write with CSRF accepted"
+check "$(code -b "$JAR" -X POST -H "X-CSRF-Token: $CSRF" localhost:18081/api/v1/admin/migrate)" 403 "a session cannot migrate (service key only)"
+
+# A full device round trip: provision with the service key, report, then revoke.
+PROV=$(curl -s -X POST -H "X-API-Key: $SERVICE_KEY" -H 'Content-Type: application/json' -d '{"name":"smoke-pi"}' localhost:18081/api/v1/admin/devices)
+DEV_KEY=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["device_key"])' "$PROV")
+DEV_TOKEN=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["token"])' "$PROV")
+TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\"}" localhost:18081/api/v1/heartbeat)" 200 "device reports with its token"
+check "$(code -X POST -H "X-Device-Token: wrong" -H 'Content-Type: application/json' -d '{"schema_version":1}' localhost:18081/api/v1/heartbeat)" 401 "a wrong token is refused"
+check "$(code -X POST -H "X-API-Key: $SERVICE_KEY" localhost:18081/api/v1/admin/migrate)" 200 "service key migrates"
+check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" localhost:18081/api/v1/admin/migrate)" 401 "a device token cannot migrate"
+curl -s -o /dev/null -X DELETE -H "X-API-Key: $SERVICE_KEY" "localhost:18081/api/v1/admin/devices/$DEV_KEY"
+check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\"}" localhost:18081/api/v1/heartbeat)" 401 "a revoked device stops reporting"
+
+# Sign out: the session dies server-side, not just in the browser.
+curl -s -o /dev/null -b "$JAR" -c "$JAR" localhost:18081/logout.php
+check "$(code -b "$JAR" localhost:18081/)" 302 "the signed-out session is dead server-side"
+echo "  ok   smoke complete"

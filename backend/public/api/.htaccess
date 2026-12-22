@@ -1,0 +1,5 @@
+# Everything under /api/v1 goes to the front controller; there are no static files here.
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [L]

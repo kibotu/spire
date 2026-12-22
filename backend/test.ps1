@@ -1,0 +1,91 @@
+# PHPUnit inside the container production is mirrored by, then a smoke test through Apache + .htaccess.
+# PowerShell port of test.sh - same checks, no bash.
+#   .\test.ps1 [phpunit args, e.g. --filter TrivyTest]
+param(
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$PhpUnitArgs
+)
+
+Set-Location $PSScriptRoot
+
+function ok  { param($msg) Write-Host "  ok   $msg" -ForegroundColor Green }
+function bad { param($msg) Write-Host "  FAIL $msg" -ForegroundColor Red; exit 1 }
+function check { param($got, $want, $msg) if ([string]$got -ceq [string]$want) { ok $msg } else { bad "$msg (got $got, want $want)" } }
+function code { curl.exe -s -o NUL -w '%{http_code}' $args }
+
+$base = 'localhost:18081'
+$jar = Join-Path $env:TEMP 'spire-test-cookies.txt'
+# PS 5.1 strips double quotes from native-command arguments, so the JSON bodies go through files.
+$bodyFile = Join-Path $env:TEMP 'spire-test-body.json'
+$hbFile = Join-Path $env:TEMP 'spire-test-heartbeat.json'
+trap { Remove-Item $jar, $bodyFile, $hbFile -Force -ErrorAction SilentlyContinue }
+Remove-Item $jar, $bodyFile, $hbFile -Force -ErrorAction SilentlyContinue
+
+Write-Host 'local mirror (run.ps1 equivalent)'
+if (-not (Test-Path vendor)) {
+    docker run --rm -v "$($PWD.Path):/app" -w /app composer:2 install --no-interaction | Out-Null
+    if ($LASTEXITCODE -ne 0) { bad 'composer install failed' }
+}
+docker compose up -d --build --wait --quiet-pull | Out-Null
+if ($LASTEXITCODE -ne 0) { bad 'docker compose up failed' }
+docker compose exec -T web php bin/migrate.php
+if ($LASTEXITCODE -ne 0) { bad 'migrations failed' }
+
+Write-Host 'phpunit'
+if ($PhpUnitArgs) { docker compose exec -T web vendor/bin/phpunit $PhpUnitArgs }
+else { docker compose exec -T web vendor/bin/phpunit }
+if ($LASTEXITCODE -ne 0) { bad 'phpunit failed' }
+
+$apiKey = (docker compose exec -T web php bin/secret.php production.api_key) | Select-Object -First 1
+$serviceKey = (docker compose exec -T web php bin/secret.php production.service_key) | Select-Object -First 1
+if (-not $serviceKey -or $serviceKey.Length -lt 32) { bad 'secrets.yml is missing production.service_key (php -r "echo bin2hex(random_bytes(24));")' }
+if (-not $apiKey) { bad 'secrets.yml is missing production.api_key (php -r "echo bin2hex(random_bytes(24));")' }
+
+Write-Host "smoke ($base)"
+check (code -X POST "$base/api/v1/heartbeat") 401 'heartbeat without a device token'
+check (code "$base/secrets.yml") 403 'secrets.yml is denied'
+check (code "$base/") 302 'portal gated when signed out'
+check (code "$base/login.php") 200 'login page answers'
+$loginHtml = (curl.exe -s "$base/login.php") -join "`n"
+if ($loginHtml -notmatch 'dashboard\.js') { ok 'the login page loads no portal JS (it would poll the guarded API and bounce)' } else { bad 'the login page loads portal JS' }
+check (code "$base/api/v1/health") 401 'health refuses anonymous callers'
+check (code -H "X-API-Key: $apiKey" "$base/api/v1/health") 200 'health answers with the api key'
+check (code -X POST -H "X-API-Key: $apiKey" "$base/api/v1/admin/devices") 403 'the read-only api key cannot provision devices'
+
+# The local mirror signs in without a password (dev-login refuses in production).
+curl.exe -s -o NUL -c $jar "$base/dev-login.php"
+
+check (code -b $jar "$base/") 200 'portal after dev sign-in'
+$dash = (curl.exe -s -b $jar "$base/") -join "`n"
+if ($dash -match 'Spire v\d+\.\d+\.\d+') { ok 'the footer carries the version' } else { bad 'the footer does not carry the version' }
+if ($dash -match 'dashboard\.js') { ok 'signed-in pages load the portal JS' } else { bad 'signed-in pages do not load portal JS' }
+
+'{"name":"smoke"}' | Set-Content -Encoding ASCII -NoNewline $bodyFile
+check (code -b $jar -X POST -H 'Content-Type: application/json' --data-binary "@$bodyFile" "$base/api/v1/admin/devices") 403 'session write without CSRF refused'
+
+$csrfLine = Get-Content $jar | Where-Object { $_ -match '(^|\t)spire_csrf\t' } | Select-Object -First 1
+if (-not $csrfLine) { bad 'no spire_csrf cookie after sign-in' }
+$csrfFields = $csrfLine -split "`t"
+$csrf = $csrfFields[[Array]::IndexOf($csrfFields, 'spire_csrf') + 1]
+
+check (code -b $jar -X POST -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' --data-binary "@$bodyFile" "$base/api/v1/admin/devices") 201 'session write with CSRF accepted'
+check (code -b $jar -X POST -H "X-CSRF-Token: $csrf" "$base/api/v1/admin/migrate") 403 'a session cannot migrate (service key only)'
+
+# A full device round trip: provision with the service key, report, then revoke.
+$prov = curl.exe -s -X POST -H "X-API-Key: $serviceKey" -H 'Content-Type: application/json' --data-binary "@$bodyFile" "$base/api/v1/admin/devices"
+$provJson = $prov | ConvertFrom-Json
+$devKey = $provJson.device_key
+$devToken = $provJson.token
+$obs = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+"{`"schema_version`":1,`"device_id`":`"$devKey`",`"observed_at`":`"$obs`"}" | Set-Content -Encoding ASCII -NoNewline $hbFile
+check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 200 'device reports with its token'
+check (code -X POST -H 'X-Device-Token: wrong' -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 401 'a wrong token is refused'
+check (code -X POST -H "X-API-Key: $serviceKey" "$base/api/v1/admin/migrate") 200 'service key migrates'
+check (code -X POST -H "X-Device-Token: $devToken" "$base/api/v1/admin/migrate") 401 'a device token cannot migrate'
+curl.exe -s -o NUL -X DELETE -H "X-API-Key: $serviceKey" "$base/api/v1/admin/devices/$devKey"
+check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 401 'a revoked device stops reporting'
+
+# Sign out: the session dies server-side, not just in the browser.
+curl.exe -s -o NUL -b $jar -c $jar "$base/logout.php"
+check (code -b $jar "$base/") 302 'the signed-out session is dead server-side'
+Write-Host '  ok   smoke complete' -ForegroundColor Green
