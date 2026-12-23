@@ -25,15 +25,29 @@ registry, and a minimal portal — the first two phases of the spec's roadmap.
   is stored. Tokens rotate and revoke per device, independently. One device can never
   impersonate another.
 - **Rate limiting** per device (always on) and per-IP login throttling (configurable).
-- **Alert evaluator**: device unreachable after 180 s of silence, service down after 2
-  consecutive failed checks, recovery after 2 consecutive successes. One open alert per
-  rule + device, delivery recorded even when email is not wired yet.
+- **Alert evaluator**: nine rules (spec §10) — device unreachable, service down, SSH
+  brute force, unknown successful login, disk space, CPU, temperature (per-device
+  ceilings), critical and high vulnerabilities — one open alert per rule + device,
+  recovery with hysteresis. Alerts mail the admin account through PHP `mail()` (no
+  SMTP client, no dependency) with bounded retry, and a daily digest summarizes once
+  a day. The delivery record exists even when mail() refuses, because the record is
+  the truth either way.
 - **Software & container inventory** with last-known state; Trivy findings with installed
   and fixed versions — a fix is never invented when the scanner reports none, and findings
   resolve **only** through a successful comparable scan.
+- **Access timeline**: per-device history of SSH, sudo, session and service events —
+  every event with its own timestamp, user and source IP — flagged for the known
+  attack patterns: failed authentication, a brute force that succeeded, root logins,
+  a new source address, high severity. Evidence, not verdicts (spec §5.7): an IP is
+  not an identity, and a quiet night is not a clean one. `/timeline.php` is per
+  device: filter by event type, source address and time window, with hour-of-day and
+  by-type charts drawn by a vendored, pinned d3 (no CDN — the CSP is
+  `default-src 'self'`). A quiet hour is labelled as possibly-a-gap, never silently
+  quiet.
 - **Portal**: signed-in overview (device state, active alerts, open findings, recent events),
-  per-device detail pages (heartbeats with clock-drift flag, services, metrics, containers,
-  findings, events, alert history), dark/light UI, **version in the footer of every page**,
+  per-device detail pages (the access timeline leads, then heartbeats with clock-drift flag,
+  services, metrics, containers, findings, alert history), dark/light UI, **version in the
+  footer of every page**,
   responsive on phones and desktops (tables swipe instead of squashing, touch-sized buttons),
   and a **Remove device** button — a removed device leaves the portal list, its data stays
   for the record.
@@ -50,9 +64,11 @@ registry, and a minimal portal — the first two phases of the spec's roadmap.
 - The Python `homelab-agent` package with systemd units and a durable local queue
   (spec §11). Until then, devices report via the cron/Ansible bridge in
   [docs/pi-integration.md](docs/pi-integration.md).
-- Email alert delivery and daily digests (spec §10); the delivery *record* already exists.
-- Patch dashboard UI with acknowledge/accept-risk workflow; unified timeline; router,
-  Pi-hole and DHCP telemetry; Wazuh proof-of-concept decision (spec phases 3–6).
+- The alert rules whose data has no collector yet (container health, new accounts,
+  listening ports, router events — spec §10, phases 4–5). The digest and the
+  event/metric-driven rules landed 2026-12-23.
+- Patch dashboard UI with acknowledge/accept-risk workflow; router, Pi-hole and DHCP
+  telemetry; Wazuh proof-of-concept decision (spec phases 3–6).
 
 ## Architecture
 
@@ -182,7 +198,8 @@ curl -X DELETE -H "X-API-Key: $SERVICE_KEY" .../api/v1/admin/devices/<key>/purge
   with CSRF. Failed portal logins are throttled per IP (20/hour by default).
 - HTTPS only in production; HSTS, `nosniff`, CSP and frame denial are set in `.htaccess`.
 - Device tokens: 192 bits of randomness, SHA-256 at rest, constant-time lookups, per-device
-  rate limits, strict schema validation, 1 MB body cap, future-timestamp rejection.
+  rate limits, strict schema validation, 8 MB body cap (16 KB per event payload),
+  future-timestamp rejection.
 - Idempotency everywhere: event IDs, scan IDs and observation keys make queued replays safe.
 - Portal: one admin account, HttpOnly + SameSite session cookies, CSRF echo on every browser
   write, login throttling, audit log of logins/provisions/migrations.
@@ -195,7 +212,9 @@ curl -X DELETE -H "X-API-Key: $SERVICE_KEY" .../api/v1/admin/devices/<key>/purge
 ```text
 spec/spec.md              the full roadmap and design
 progress.md               step tracker — updated before each step
-docs/pi-integration.md    Ansible + Trivy + heartbeat tutorial for the Pis
+handover.md               state + operations pointers — read this when taking over
+docs/pi-integration.md    Ansible + Trivy + heartbeat + access-log guide for the Pis
+docs/onboard-a-device.ipynb  runnable tutorial: hook up any Linux device (for a smart IT friend)
 backend/                  the PHP backend (this is the deployable unit)
   src/                    Config, Db, Migrator, Request/Response/Router, Sessions,
                           Devices, Ingestion, Alerts, Retention, Portal, Api

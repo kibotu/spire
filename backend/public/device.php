@@ -1,8 +1,9 @@
 <?php
 declare(strict_types=1);
 
-// Per-device detail. Order is value: the scan findings (what needs patching) come
-// first, then health, then the context — heartbeat, containers, metrics, events, alerts.
+// Per-device detail. Order is value: the access timeline (who got in, when)
+// leads, then the scan findings (what needs patching), then health, then the
+// context — heartbeat, containers, metrics, alerts.
 $root = dirname(__DIR__); // public/ sits directly under the app root
 require $root . '/vendor/autoload.php';
 require __DIR__ . '/_layout.php';
@@ -39,6 +40,40 @@ $body .= '<section class="cards">'
     . '<div class="card"><b>' . e($device['last_seen_at'] ?? 'never') . '</b><span>last heartbeat</span></div>'
     . '<div class="card"><b>' . e($device['software_count']) . '</b><span>packages</span></div>'
     . '</section>';
+
+// The access timeline leads the page: who got in, when, from where - and which
+// patterns are worth a look. The flags are evidence, not verdicts (spec 5.7):
+// failed auth, a brute force that succeeded, root logins, high severity. The
+// raw journal message rides as a tooltip - that is the evidence trail.
+$timeline = Spire\Portal::flagEvents($device['events'], $device['source_history']);
+$flagged = count(array_filter($timeline, fn(array $ev): bool => $ev['suspicious']));
+$body .= '<h2>Access timeline <small class="muted">' . count($timeline) . ' events · '
+    . ($flagged > 0 ? '<span class="badge warn">' . e($flagged) . ' flagged</span> ' : '')
+    . 'newest first · UTC</small></h2>';
+if ($timeline === []) {
+    $body .= '<p class="muted">No access events reported yet.</p>';
+} else {
+    $body .= '<div class="table-wrap"><table><thead><tr><th>When</th><th>User</th><th>Source</th><th>Event</th><th>Severity</th><th>Flag</th></tr></thead><tbody>';
+    foreach ($timeline as $ev) {
+        $payload = json_decode((string)$ev['payload'], true);
+        $payload = is_array($payload) ? $payload : [];
+        $message = trim((string)($payload['message'] ?? ''));
+        $user = (string)($payload['user'] ?? '');
+        $src = (string)($payload['src_ip'] ?? '');
+        $flagCell = $ev['suspicious']
+            ? '<span class="badge warn" title="' . e((string)$ev['flag']) . '">' . e((string)$ev['flag']) . '</span>'
+            : '<span class="muted">—</span>';
+        $body .= '<tr>'
+            . '<td>' . e($ev['observed_at']) . '</td>'
+            . '<td><code>' . e($user !== '' ? $user : '—') . '</code></td>'
+            . '<td><code>' . e($src !== '' ? $src : '—') . '</code></td>'
+            . '<td title="' . e($message) . '"><code>' . e($ev['event_type']) . '</code></td>'
+            . '<td>' . severityBadge((string)$ev['severity']) . '</td>'
+            . '<td>' . $flagCell . '</td>'
+            . '</tr>';
+    }
+    $body .= '</tbody></table></div>';
+}
 
 // The money is here: what needs patching. Findings arrive grouped (Portal::groupFindings):
 // one row per grade + package + version, the CVE IDs travelling with the row.
@@ -144,14 +179,6 @@ if ($latest !== []) {
     $body .= '<h2>Latest metrics</h2><div class="table-wrap"><table><thead><tr><th>Metric</th><th>Value</th><th>Observed</th></tr></thead><tbody>';
     foreach ($latest as $m) {
         $body .= '<tr><td><code>' . e($m['metric_name']) . '</code></td><td>' . e($m['value']) . '</td><td>' . e($m['observed_at']) . '</td></tr>';
-    }
-    $body .= '</tbody></table></div>';
-}
-
-if ($device['events'] !== []) {
-    $body .= '<h2>Recent events</h2><div class="table-wrap"><table><thead><tr><th>Observed</th><th>Received</th><th>Type</th><th>Severity</th><th>Source</th></tr></thead><tbody>';
-    foreach ($device['events'] as $ev) {
-        $body .= '<tr><td>' . e($ev['observed_at']) . '</td><td>' . e($ev['received_at']) . '</td><td><code>' . e($ev['event_type']) . '</code></td><td>' . severityBadge((string)$ev['severity']) . '</td><td>' . e($ev['source']) . '</td></tr>';
     }
     $body .= '</tbody></table></div>';
 }

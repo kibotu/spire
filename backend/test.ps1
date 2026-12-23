@@ -59,6 +59,10 @@ check (code -b $jar "$base/") 200 'portal after dev sign-in'
 $dash = (curl.exe -s -b $jar "$base/") -join "`n"
 if ($dash -match 'Spire v\d+\.\d+\.\d+') { ok 'the footer carries the version' } else { bad 'the footer does not carry the version' }
 if ($dash -match 'dashboard\.js') { ok 'signed-in pages load the portal JS' } else { bad 'signed-in pages do not load portal JS' }
+check (code -b $jar "$base/timeline.php") 200 'the timeline picker answers'
+check (code -b $jar "$base/assets/d3.min.js") 200 'the vendored d3 is served'
+$d3 = (curl.exe -s "$base/assets/d3.min.js") -join "`n"
+if ($d3 -match 'v7\.9\.2') { ok 'the vendored d3 carries its pinned version' } else { bad 'the vendored d3 is missing or unpinned' }
 
 '{"name":"smoke"}' | Set-Content -Encoding ASCII -NoNewline $bodyFile
 check (code -b $jar -X POST -H 'Content-Type: application/json' --data-binary "@$bodyFile" "$base/api/v1/admin/devices") 403 'session write without CSRF refused'
@@ -85,7 +89,14 @@ check (code -X POST -H "X-Device-Token: $devToken" "$base/api/v1/admin/migrate")
 curl.exe -s -o NUL -X DELETE -H "X-API-Key: $serviceKey" "$base/api/v1/admin/devices/$devKey"
 check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 401 'a revoked device stops reporting'
 
-# Sign out: the session dies server-side, not just in the browser.
-curl.exe -s -o NUL -b $jar -c $jar "$base/logout.php"
+# The timeline is per device: its page answers, an unknown key is a 404, and a
+# revoked device keeps its timeline (evidence stays after the device leaves).
+check (code -b $jar "$base/timeline.php?d=$devKey") 200 'the device timeline answers'
+check (code -b $jar "$base/timeline.php?d=nope") 404 'an unknown device is a 404'
+
+# Sign out: POST + CSRF; the session dies server-side, not just in the browser.
+check (code -b $jar "$base/logout.php") 405 'logout requires POST'
+check (code -b $jar -X POST "$base/logout.php") 403 'logout without CSRF refused'
+curl.exe -s -o NUL -b $jar -c $jar -X POST --data "csrf=$csrf" "$base/logout.php"
 check (code -b $jar "$base/") 302 'the signed-out session is dead server-side'
 Write-Host '  ok   smoke complete' -ForegroundColor Green

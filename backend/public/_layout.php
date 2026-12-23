@@ -11,16 +11,21 @@ function e(mixed $v): string
 /** Only our own pages: an open redirect after sign-in would make this a phishing helper. */
 function safeNext(?string $next): string
 {
-    if ($next !== null && preg_match('#^/(device\.php\?d=[A-Za-z0-9_-]+)?/?$#', $next) && !str_contains($next, '//')) {
+    if ($next !== null && preg_match('#^/(device\.php\?d=[A-Za-z0-9_-]+|timeline\.php(\?[A-Za-z0-9_.=&%-]*)?)?/?$#', $next) && !str_contains($next, '//')) {
         return $next;
     }
     return '/';
 }
 
-// A TLS-terminating proxy may leave $_SERVER['HTTPS'] unset; trust it when it says https.
-function is_https(): bool
+// Direct TLS counts; a trusted proxy's X-Forwarded-Proto counts only when configured.
+function is_https(Spire\Config $config): bool
 {
-    return !empty($_SERVER['HTTPS']) || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+    return Spire\Request::isHttps(
+        !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+        isset($_SERVER['HTTP_X_FORWARDED_PROTO']) ? (string)$_SERVER['HTTP_X_FORWARDED_PROTO'] : null,
+        (string)($_SERVER['REMOTE_ADDR'] ?? ''),
+        $config->trustedProxies(),
+    );
 }
 
 /** Redirects to the login page when no live session cookie is present. */
@@ -54,8 +59,12 @@ function page(string $title, string $body, bool $signedIn = false): void
     <?php if ($signedIn): ?>
     <nav>
         <a href="/">Overview</a>
+        <a href="/timeline.php">Timeline</a>
         <span class="spacer"></span>
-        <a href="/logout.php">Sign out</a>
+        <form method="post" action="/logout.php">
+            <input type="hidden" name="csrf" value="<?= e($_COOKIE[Spire\Sessions::CSRF_COOKIE] ?? '') ?>">
+            <button type="submit">Sign out</button>
+        </form>
     </nav>
     <?php endif; ?>
 </header>

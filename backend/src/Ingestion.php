@@ -19,13 +19,13 @@ final class Ingestion
     private const MAX_PACKAGES = 2000;
     private const MAX_CONTAINERS = 200;
     private const MAX_RUNTIMES = 50;
-    /** Real machines ship thousands of findings: navi reported 11,566 on 2026-12-22. */
+    /** Real machines ship thousands of findings: one Pi reported 11,566 on 2026-12-22. */
     private const MAX_FINDINGS = 20000;
     private const MAX_PAYLOAD_BYTES = 16_384;
     private const MAX_LATENCY_MS = 600_000;
     private const ERROR_CATEGORIES = ['connection', 'timeout', 'http', 'auth', 'resource', 'other'];
     private const SEVERITIES = ['info', 'notice', 'warning', 'error', 'critical'];
-    /** Trivy's four grades plus UNKNOWN — findings its DB cannot classify (navi: 869 of them).
+    /** Trivy's four grades plus UNKNOWN — findings its DB cannot classify (869 of them on that same Pi).
      *  Shown as-is; inventing a grade would be worse (spec section 5.4). */
     private const TRIVY_SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'UNKNOWN'];
 
@@ -56,25 +56,25 @@ final class Ingestion
             'boot_id' => $this->string($body['boot_id'] ?? null, 64, 'boot_id'),
             'agent_version' => $this->string($body['agent_version'] ?? null, 20, 'agent_version'),
         ];
-        $inserted = $this->db->run(
-            'INSERT IGNORE INTO {p}heartbeats (device_id, observed_at, received_at, agent_version, boot_id) VALUES (?, ?, NOW(), ?, ?)',
-            [$deviceId, $observedAt, $identity['agent_version'], $identity['boot_id']],
-        );
-        $this->devices->touch($deviceId, $identity);
-
         // Service checks riding along in the heartbeat are recorded like the dedicated endpoint.
         $services = $body['services'] ?? null;
-        if ($services !== null) {
-            if (!is_array($services) || count($services) > self::MAX_CHECKS) {
-                throw new HttpError(422, 'validation_failed', '"services" must be a list of at most ' . self::MAX_CHECKS . ' checks.');
-            }
-            foreach ($services as $check) {
+        if ($services !== null && (!is_array($services) || count($services) > self::MAX_CHECKS)) {
+            throw new HttpError(422, 'validation_failed', '"services" must be a list of at most ' . self::MAX_CHECKS . ' checks.');
+        }
+        $inserted = $this->db->transaction(function () use ($deviceId, $observedAt, $identity, $services): int {
+            $inserted = $this->db->run(
+                'INSERT IGNORE INTO {p}heartbeats (device_id, observed_at, received_at, agent_version, boot_id) VALUES (?, ?, NOW(), ?, ?)',
+                [$deviceId, $observedAt, $identity['agent_version'], $identity['boot_id']],
+            );
+            $this->devices->touch($deviceId, $identity);
+            foreach ($services ?? [] as $check) {
                 if (!is_array($check)) {
                     throw new HttpError(422, 'validation_failed', 'Every embedded service check must be an object.');
                 }
                 $this->recordCheck($deviceId, $this->name($check['name'] ?? null, 60, 'services.name'), $this->checkStatus($check['status'] ?? null), $this->latency($check['latency_ms'] ?? null), $this->category($check['error_category'] ?? null), $observedAt);
             }
-        }
+            return $inserted;
+        });
         return new Response(200, ['status' => 'accepted', 'duplicates' => $inserted === 0 ? 1 : 0]);
     }
 
@@ -88,24 +88,27 @@ final class Ingestion
         if (!is_array($list) || $list === [] || count($list) > self::MAX_METRICS) {
             throw new HttpError(422, 'validation_failed', '"metrics" must be a non-empty list of at most ' . self::MAX_METRICS . ' samples.');
         }
-        $inserted = 0;
-        foreach ($list as $sample) {
-            if (!is_array($sample)) {
-                throw new HttpError(422, 'validation_failed', 'Every metric sample must be an object.');
+        $inserted = $this->db->transaction(function () use ($list, $deviceId, $observedAt): int {
+            $inserted = 0;
+            foreach ($list as $sample) {
+                if (!is_array($sample)) {
+                    throw new HttpError(422, 'validation_failed', 'Every metric sample must be an object.');
+                }
+                $name = $sample['name'] ?? null;
+                if (!is_string($name) || !preg_match('/^[a-z0-9_.:-]{1,64}$/', $name)) {
+                    throw new HttpError(422, 'validation_failed', '"name" must match [a-z0-9_.:-], 1-64 characters.');
+                }
+                $value = $sample['value'] ?? null;
+                if ((!is_int($value) && !is_float($value)) || !is_finite((float)$value)) {
+                    throw new HttpError(422, 'validation_failed', '"value" must be a finite number.');
+                }
+                $inserted += $this->db->run(
+                    'INSERT IGNORE INTO {p}metric_samples (device_id, metric_name, value, observed_at) VALUES (?, ?, ?, ?)',
+                    [$deviceId, $name, $value, $observedAt],
+                );
             }
-            $name = $sample['name'] ?? null;
-            if (!is_string($name) || !preg_match('/^[a-z0-9_.:-]{1,64}$/', $name)) {
-                throw new HttpError(422, 'validation_failed', '"name" must match [a-z0-9_.:-], 1-64 characters.');
-            }
-            $value = $sample['value'] ?? null;
-            if ((!is_int($value) && !is_float($value)) || !is_finite((float)$value)) {
-                throw new HttpError(422, 'validation_failed', '"value" must be a finite number.');
-            }
-            $inserted += $this->db->run(
-                'INSERT IGNORE INTO {p}metric_samples (device_id, metric_name, value, observed_at) VALUES (?, ?, ?, ?)',
-                [$deviceId, $name, $value, $observedAt],
-            );
-        }
+            return $inserted;
+        });
         return new Response(200, ['status' => 'accepted', 'accepted' => $inserted, 'duplicates' => count($list) - $inserted]);
     }
 
@@ -115,94 +118,91 @@ final class Ingestion
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
-        $packages = $body['packages'] ?? [];
-        if (!is_array($packages) || count($packages) > self::MAX_PACKAGES) {
-            throw new HttpError(422, 'validation_failed', '"packages" must be a list of at most ' . self::MAX_PACKAGES . ' entries.');
-        }
-        foreach ($packages as $package) {
-            if (!is_array($package)) {
-                throw new HttpError(422, 'validation_failed', 'Every package must be an object.');
+        [$packages, $containers, $runtimes] = $this->db->transaction(function () use ($body, $deviceId, $observedAt): array {
+            $packages = $body['packages'] ?? [];
+            if (!is_array($packages) || count($packages) > self::MAX_PACKAGES) {
+                throw new HttpError(422, 'validation_failed', '"packages" must be a list of at most ' . self::MAX_PACKAGES . ' entries.');
             }
-            $name = $package['name'] ?? null;
-            if (!is_string($name) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$/', $name)) {
-                throw new HttpError(422, 'validation_failed', '"name" must be 1-80 characters of [A-Za-z0-9._+-].');
+            foreach ($packages as $package) {
+                if (!is_array($package)) {
+                    throw new HttpError(422, 'validation_failed', 'Every package must be an object.');
+                }
+                $name = $package['name'] ?? null;
+                if (!is_string($name) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$/', $name)) {
+                    throw new HttpError(422, 'validation_failed', '"name" must be 1-80 characters of [A-Za-z0-9._+-].');
+                }
+                $version = $this->string($package['version'] ?? null, 40, 'packages.version');
+                $arch = $this->string($package['architecture'] ?? null, 20, 'packages.architecture');
+                $source = $this->string($package['source'] ?? 'dpkg', 30, 'packages.source');
+                $this->db->run(
+                    'INSERT INTO {p}software_inventory (device_id, package_name, version, architecture, source, collected_at)
+                     VALUES (?, ?, ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE version = ?, architecture = ?, source = ?, collected_at = ?',
+                    [$deviceId, $name, $version, $arch, $source, $observedAt, $version, $arch, $source, $observedAt],
+                );
             }
-            $version = $this->string($package['version'] ?? null, 40, 'packages.version');
-            $arch = $this->string($package['architecture'] ?? null, 20, 'packages.architecture');
-            $source = $this->string($package['source'] ?? 'dpkg', 30, 'packages.source');
-            $this->db->run(
-                'INSERT INTO {p}software_inventory (device_id, package_name, version, architecture, source, collected_at)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE version = ?, architecture = ?, source = ?, collected_at = ?',
-                [$deviceId, $name, $version, $arch, $source, $observedAt, $version, $arch, $source, $observedAt],
-            );
-        }
 
-        $containers = $body['containers'] ?? [];
-        if (!is_array($containers) || count($containers) > self::MAX_CONTAINERS) {
-            throw new HttpError(422, 'validation_failed', '"containers" must be a list of at most ' . self::MAX_CONTAINERS . ' entries.');
-        }
-        foreach ($containers as $container) {
-            if (!is_array($container)) {
-                throw new HttpError(422, 'validation_failed', 'Every container must be an object.');
+            $containers = $body['containers'] ?? [];
+            if (!is_array($containers) || count($containers) > self::MAX_CONTAINERS) {
+                throw new HttpError(422, 'validation_failed', '"containers" must be a list of at most ' . self::MAX_CONTAINERS . ' entries.');
             }
-            $id = $this->string($container['id'] ?? null, 64, 'containers.id');
-            if ($id === '') {
-                throw new HttpError(422, 'validation_failed', '"containers.id" is required.');
+            foreach ($containers as $container) {
+                if (!is_array($container)) {
+                    throw new HttpError(422, 'validation_failed', 'Every container must be an object.');
+                }
+                $id = $this->string($container['id'] ?? null, 64, 'containers.id');
+                if ($id === '') {
+                    throw new HttpError(422, 'validation_failed', '"containers.id" is required.');
+                }
+                $state = $container['state'] ?? null;
+                if (!in_array($state, ['created', 'running', 'paused', 'restarting', 'exited', 'dead'], true)) {
+                    throw new HttpError(422, 'validation_failed', '"state" must be created, running, paused, restarting, exited or dead.');
+                }
+                $health = $container['health'] ?? null;
+                if ($health !== null && !in_array($health, ['starting', 'healthy', 'unhealthy'], true)) {
+                    throw new HttpError(422, 'validation_failed', '"health" must be starting, healthy or unhealthy.');
+                }
+                $restarts = $container['restart_count'] ?? 0;
+                if (!is_int($restarts) || $restarts < 0 || $restarts > 1_000_000) {
+                    throw new HttpError(422, 'validation_failed', '"restart_count" must be an integer between 0 and 1000000.');
+                }
+                $name = $this->string($container['name'] ?? null, 120, 'containers.name');
+                $image = $this->string($container['image'] ?? null, 160, 'containers.image');
+                $tag = $this->string($container['tag'] ?? null, 80, 'containers.tag');
+                $digest = $this->string($container['digest'] ?? null, 80, 'containers.digest');
+                // A floating tag never identifies the running image; the digest is what counts (spec 5.3).
+                $this->db->run(
+                    'INSERT INTO {p}container_inventory (device_id, container_id, name, image, tag, digest, state, health, restart_count, observed_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE name = ?, image = ?, tag = ?, digest = ?, state = ?, health = ?, restart_count = ?, observed_at = ?',
+                    [$deviceId, $id, $name, $image, $tag, $digest, $state, $health, $restarts, $observedAt,
+                     $name, $image, $tag, $digest, $state, $health, $restarts, $observedAt],
+                );
             }
-            $state = $container['state'] ?? null;
-            if (!in_array($state, ['created', 'running', 'paused', 'restarting', 'exited', 'dead'], true)) {
-                throw new HttpError(422, 'validation_failed', '"state" must be created, running, paused, restarting, exited or dead.');
-            }
-            $health = $container['health'] ?? null;
-            if ($health !== null && !in_array($health, ['starting', 'healthy', 'unhealthy'], true)) {
-                throw new HttpError(422, 'validation_failed', '"health" must be starting, healthy or unhealthy.');
-            }
-            $restarts = $container['restart_count'] ?? 0;
-            if (!is_int($restarts) || $restarts < 0 || $restarts > 1_000_000) {
-                throw new HttpError(422, 'validation_failed', '"restart_count" must be an integer between 0 and 1000000.');
-            }
-            // A floating tag never identifies the running image; the digest is what counts (spec 5.3).
-            $this->db->run(
-                'INSERT INTO {p}container_inventory (device_id, container_id, name, image, tag, digest, state, health, restart_count, observed_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE name = ?, image = ?, tag = ?, digest = ?, state = ?, health = ?, restart_count = ?, observed_at = ?',
-                [
-                    $deviceId, $id,
-                    $this->string($container['name'] ?? null, 120, 'containers.name'),
-                    $this->string($container['image'] ?? null, 160, 'containers.image'),
-                    $this->string($container['tag'] ?? null, 80, 'containers.tag'),
-                    $this->string($container['digest'] ?? null, 80, 'containers.digest'),
-                    $state, $health, $restarts, $observedAt,
-                    $this->string($container['name'] ?? null, 120, 'containers.name'),
-                    $this->string($container['image'] ?? null, 160, 'containers.image'),
-                    $this->string($container['tag'] ?? null, 80, 'containers.tag'),
-                    $this->string($container['digest'] ?? null, 80, 'containers.digest'),
-                    $state, $health, $restarts, $observedAt,
-                ],
-            );
-        }
 
-        $runtimes = $body['runtimes'] ?? [];
-        if (!is_array($runtimes) || count($runtimes) > self::MAX_RUNTIMES) {
-            throw new HttpError(422, 'validation_failed', '"runtimes" must be a list of at most ' . self::MAX_RUNTIMES . ' entries.');
-        }
-        foreach ($runtimes as $runtime) {
-            if (!is_array($runtime)) {
-                throw new HttpError(422, 'validation_failed', 'Every runtime must be an object.');
+            $runtimes = $body['runtimes'] ?? [];
+            if (!is_array($runtimes) || count($runtimes) > self::MAX_RUNTIMES) {
+                throw new HttpError(422, 'validation_failed', '"runtimes" must be a list of at most ' . self::MAX_RUNTIMES . ' entries.');
             }
-            $name = $runtime['name'] ?? null;
-            if (!is_string($name) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$/', $name)) {
-                throw new HttpError(422, 'validation_failed', 'Runtime "name" must be 1-80 characters of [A-Za-z0-9._+-].');
+            foreach ($runtimes as $runtime) {
+                if (!is_array($runtime)) {
+                    throw new HttpError(422, 'validation_failed', 'Every runtime must be an object.');
+                }
+                $name = $runtime['name'] ?? null;
+                if (!is_string($name) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$/', $name)) {
+                    throw new HttpError(422, 'validation_failed', 'Runtime "name" must be 1-80 characters of [A-Za-z0-9._+-].');
+                }
+                $version = $this->string($runtime['version'] ?? null, 40, 'runtimes.version');
+                $this->db->run(
+                    'INSERT INTO {p}software_inventory (device_id, package_name, version, architecture, source, collected_at)
+                     VALUES (?, ?, ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE version = ?, architecture = ?, source = ?, collected_at = ?',
+                    [$deviceId, 'runtime:' . $name, $version, '', 'runtime', $observedAt,
+                     $version, '', 'runtime', $observedAt],
+                );
             }
-            $this->db->run(
-                'INSERT INTO {p}software_inventory (device_id, package_name, version, architecture, source, collected_at)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE version = ?, architecture = ?, source = ?, collected_at = ?',
-                [$deviceId, 'runtime:' . $name, $this->string($runtime['version'] ?? null, 40, 'runtimes.version'), '', 'runtime', $observedAt,
-                 $this->string($runtime['version'] ?? null, 40, 'runtimes.version'), '', 'runtime', $observedAt],
-            );
-        }
+            return [$packages, $containers, $runtimes];
+        });
         return new Response(200, [
             'status' => 'accepted',
             'packages' => count($packages),
@@ -221,19 +221,21 @@ final class Ingestion
         if (!is_array($list) || $list === [] || count($list) > self::MAX_CHECKS) {
             throw new HttpError(422, 'validation_failed', '"checks" must be a non-empty list of at most ' . self::MAX_CHECKS . ' checks.');
         }
-        foreach ($list as $check) {
-            if (!is_array($check)) {
-                throw new HttpError(422, 'validation_failed', 'Every check must be an object.');
+        $this->db->transaction(function () use ($list, $deviceId, $observedAt): void {
+            foreach ($list as $check) {
+                if (!is_array($check)) {
+                    throw new HttpError(422, 'validation_failed', 'Every check must be an object.');
+                }
+                $this->recordCheck(
+                    $deviceId,
+                    $this->name($check['service'] ?? null, 60, 'checks.service'),
+                    $this->checkStatus($check['status'] ?? null),
+                    $this->latency($check['latency_ms'] ?? null),
+                    $this->category($check['error_category'] ?? null),
+                    $observedAt,
+                );
             }
-            $this->recordCheck(
-                $deviceId,
-                $this->name($check['service'] ?? null, 60, 'checks.service'),
-                $this->checkStatus($check['status'] ?? null),
-                $this->latency($check['latency_ms'] ?? null),
-                $this->category($check['error_category'] ?? null),
-                $observedAt,
-            );
-        }
+        });
         return new Response(200, ['status' => 'accepted', 'checks' => count($list)]);
     }
 
@@ -247,38 +249,60 @@ final class Ingestion
         if (!is_array($list) || $list === [] || count($list) > self::MAX_EVENTS) {
             throw new HttpError(422, 'validation_failed', '"events" must be a non-empty list of at most ' . self::MAX_EVENTS . ' events.');
         }
-        $inserted = 0;
-        foreach ($list as $event) {
-            if (!is_array($event)) {
-                throw new HttpError(422, 'validation_failed', 'Every event must be an object.');
+        $inserted = $this->db->transaction(function () use ($list, $deviceId, $observedAt): int {
+            $inserted = 0;
+            foreach ($list as $event) {
+                if (!is_array($event)) {
+                    throw new HttpError(422, 'validation_failed', 'Every event must be an object.');
+                }
+                $eventId = $event['event_id'] ?? null;
+                if (!is_string($eventId) || !preg_match('/^[A-Za-z0-9._:-]{8,64}$/', $eventId)) {
+                    throw new HttpError(422, 'validation_failed', '"event_id" must be 8-64 characters of [A-Za-z0-9._:-].');
+                }
+                $type = $event['event_type'] ?? null;
+                if (!is_string($type) || !preg_match('/^[a-z0-9_.:-]{1,64}$/', $type)) {
+                    throw new HttpError(422, 'validation_failed', '"event_type" must match [a-z0-9_.:-], 1-64 characters.');
+                }
+                $severity = $event['severity'] ?? 'info';
+                if (!in_array($severity, self::SEVERITIES, true)) {
+                    throw new HttpError(422, 'validation_failed', '"severity" must be info, notice, warning, error or critical.');
+                }
+                $payload = $event['payload'] ?? null;
+                $json = $payload === null ? null : json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($json !== null && (strlen($json) > self::MAX_PAYLOAD_BYTES || $json === false)) {
+                    throw new HttpError(422, 'payload_too_large', '"payload" must be at most ' . self::MAX_PAYLOAD_BYTES . ' bytes.');
+                }
+                // The access timeline is only truthful when every event carries its own
+                // moment: journal batches report what happened minutes ago, not at ship
+                // time. Missing falls back to the envelope; far-future stamps are
+                // refused exactly like the envelope's (broken clock or replay).
+                $eventObserved = $observedAt;
+                $own = $event['observed_at'] ?? null;
+                if ($own !== null) {
+                    if (!is_string($own) || $own === '') {
+                        throw new HttpError(422, 'validation_failed', '"events[].observed_at" is required when present (ISO 8601).');
+                    }
+                    $ts = strtotime($own);
+                    if ($ts === false) {
+                        throw new HttpError(422, 'invalid_timestamp', '"events[].observed_at" is not a valid timestamp.');
+                    }
+                    if ($ts > time() + self::MAX_FUTURE_SKEW) {
+                        throw new HttpError(422, 'clock_skew', '"events[].observed_at" is too far in the future.');
+                    }
+                    $eventObserved = gmdate('Y-m-d H:i:s', $ts);
+                }
+                $inserted += $this->db->run(
+                    'INSERT IGNORE INTO {p}security_events (device_id, event_id, event_type, severity, source, payload, observed_at, received_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, NOW())',
+                    [
+                        $deviceId, $eventId, $type, $severity,
+                        $this->string($event['source'] ?? null, 40, 'events.source'),
+                        $json, $eventObserved,
+                    ],
+                );
             }
-            $eventId = $event['event_id'] ?? null;
-            if (!is_string($eventId) || !preg_match('/^[A-Za-z0-9._:-]{8,64}$/', $eventId)) {
-                throw new HttpError(422, 'validation_failed', '"event_id" must be 8-64 characters of [A-Za-z0-9._:-].');
-            }
-            $type = $event['event_type'] ?? null;
-            if (!is_string($type) || !preg_match('/^[a-z0-9_.:-]{1,64}$/', $type)) {
-                throw new HttpError(422, 'validation_failed', '"event_type" must match [a-z0-9_.:-], 1-64 characters.');
-            }
-            $severity = $event['severity'] ?? 'info';
-            if (!in_array($severity, self::SEVERITIES, true)) {
-                throw new HttpError(422, 'validation_failed', '"severity" must be info, notice, warning, error or critical.');
-            }
-            $payload = $event['payload'] ?? null;
-            $json = $payload === null ? null : json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            if ($json !== null && (strlen($json) > self::MAX_PAYLOAD_BYTES || $json === false)) {
-                throw new HttpError(422, 'payload_too_large', '"payload" must be at most ' . self::MAX_PAYLOAD_BYTES . ' bytes.');
-            }
-            $inserted += $this->db->run(
-                'INSERT IGNORE INTO {p}security_events (device_id, event_id, event_type, severity, source, payload, observed_at, received_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, NOW())',
-                [
-                    $deviceId, $eventId, $type, $severity,
-                    $this->string($event['source'] ?? null, 40, 'events.source'),
-                    $json, $observedAt,
-                ],
-            );
-        }
+            return $inserted;
+        });
         return new Response(200, ['status' => 'accepted', 'accepted' => $inserted, 'duplicates' => count($list) - $inserted]);
     }
 
@@ -300,20 +324,12 @@ final class Ingestion
         $scannerVersion = $this->string($body['scanner_version'] ?? null, 30, 'scanner_version');
         $dbVersion = $this->string($body['db_version'] ?? null, 30, 'db_version');
 
-        // Idempotent scan record: the same (device, scan_id) replays update, never duplicate.
-        $this->db->run(
-            'INSERT INTO {p}trivy_scans (device_id, scan_id, target, scanner_version, db_version, status, started_at, finished_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, NOW())
-             ON DUPLICATE KEY UPDATE target = ?, scanner_version = ?, db_version = ?, status = ?, finished_at = NOW()',
-            [$deviceId, $scanId, $target, $scannerVersion, $dbVersion, $status, $observedAt,
-             $target, $scannerVersion, $dbVersion, $status],
-        );
-        $scanPk = (int)$this->db->one('SELECT id FROM {p}trivy_scans WHERE device_id = ? AND scan_id = ?', [$deviceId, $scanId])['id'];
-
         $findings = $body['findings'] ?? [];
         if (!is_array($findings) || count($findings) > self::MAX_FINDINGS) {
             throw new HttpError(422, 'validation_failed', '"findings" must be a list of at most ' . self::MAX_FINDINGS . ' findings.');
         }
+        // Validate the whole payload before the transaction's first write.
+        $rows = [];
         foreach ($findings as $finding) {
             if (!is_array($finding)) {
                 throw new HttpError(422, 'validation_failed', 'Every finding must be an object.');
@@ -352,32 +368,81 @@ final class Ingestion
             if ($url !== '' && !preg_match('#^https?://#', $url)) {
                 throw new HttpError(422, 'validation_failed', '"url" must be an http(s) URL.');
             }
-            // Re-appearing findings reopen; first_seen_at is kept.
+            $rows[] = [
+                $vulnId,
+                $aliases === null ? null : json_encode($aliases, JSON_UNESCAPED_SLASHES),
+                $package, $installed, $fixed, $severity, $cvss, $url,
+            ];
+        }
+
+        return $this->db->transaction(function () use ($deviceId, $scanId, $target, $scannerVersion, $dbVersion, $status, $observedAt, $rows): Response {
+            // Idempotent scan record: the same (device, scan_id) replays update, never duplicate.
+            $this->db->run(
+                'INSERT INTO {p}trivy_scans (device_id, scan_id, target, scanner_version, db_version, status, started_at, finished_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, NOW())
+                 ON DUPLICATE KEY UPDATE target = ?, scanner_version = ?, db_version = ?, status = ?, finished_at = NOW()',
+                [$deviceId, $scanId, $target, $scannerVersion, $dbVersion, $status, $observedAt,
+                 $target, $scannerVersion, $dbVersion, $status],
+            );
+            $scan = $this->db->one(
+                'SELECT id, started_at FROM {p}trivy_scans WHERE device_id = ? AND scan_id = ?',
+                [$deviceId, $scanId],
+            );
+            $scanPk = (int)$scan['id'];
+            $startedAt = (string)$scan['started_at'];
+
+            // A replay or a late delivery of an older scan must not rewrite state a
+            // newer scan for this target owns, even when that newer scan failed.
+            $newer = $this->db->one(
+                "SELECT id FROM {p}trivy_scans
+                 WHERE device_id = ? AND target = ?
+                   AND (started_at > ? OR (started_at = ? AND id > ?))
+                 LIMIT 1",
+                [$deviceId, $target, $startedAt, $startedAt, $scanPk],
+            ) !== null;
+            if ($newer) {
+                return new Response(200, ['status' => 'accepted', 'scan_id' => $scanId, 'findings' => count($rows), 'resolved' => 0]);
+            }
+
+            $this->insertFindings($deviceId, $target, $scanPk, $observedAt, $rows);
+
+            // Only a successful, comparable scan may resolve findings (spec 5.4): failed or partial
+            // scans, and other targets, leave every open finding alone.
+            $resolved = 0;
+            if ($status === 'ok') {
+                $resolved = $this->db->run(
+                    "UPDATE {p}trivy_findings SET status = 'resolved', resolved_at = NOW()
+                     WHERE device_id = ? AND target = ? AND status = 'open' AND scan_id <> ?",
+                    [$deviceId, $target, $scanPk],
+                );
+            }
+            return new Response(200, ['status' => 'accepted', 'scan_id' => $scanId, 'findings' => count($rows), 'resolved' => $resolved]);
+        });
+    }
+
+    /**
+     * Batch-upsert findings (status open) for the scan being applied; a replay keeps
+     * first_seen_at and reopens a finding that reappeared under its own scan.
+     * @param list<array{0:string,1:?string,2:string,3:string,4:string,5:string,6:float|int|null,7:string}> $rows
+     */
+    private function insertFindings(int $deviceId, string $target, int $scanPk, string $observedAt, array $rows): void
+    {
+        foreach (array_chunk($rows, 200) as $chunk) {
+            $values = [];
+            $params = [];
+            foreach ($chunk as $row) {
+                $values[] = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')";
+                array_push($params, $deviceId, $target, $scanPk, ...$row);
+                array_push($params, $observedAt, $observedAt);
+            }
             $this->db->run(
                 'INSERT INTO {p}trivy_findings (device_id, target, scan_id, vulnerability_id, aliases, package_name,
                     installed_version, fixed_version, severity, cvss, url, first_seen_at, last_seen_at, status)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'open\')
-                 ON DUPLICATE KEY UPDATE last_seen_at = ?, status = \'open\', resolved_at = NULL',
-                [
-                    $deviceId, $target, $scanPk, $vulnId,
-                    $aliases === null ? null : json_encode($aliases, JSON_UNESCAPED_SLASHES),
-                    $package, $installed, $fixed, $severity, $cvss, $url, $observedAt, $observedAt,
-                    $observedAt,
-                ],
+                 VALUES ' . implode(', ', $values) . '
+                 ON DUPLICATE KEY UPDATE last_seen_at = VALUES(last_seen_at), status = \'open\', resolved_at = NULL',
+                $params,
             );
         }
-
-        // Only a successful, comparable scan may resolve findings (spec 5.4): failed or partial
-        // scans, and other targets, leave every open finding alone.
-        $resolved = 0;
-        if ($status === 'ok') {
-            $resolved = $this->db->run(
-                "UPDATE {p}trivy_findings SET status = 'resolved', resolved_at = NOW()
-                 WHERE device_id = ? AND target = ? AND status = 'open' AND scan_id <> ?",
-                [$deviceId, $target, $scanPk],
-            );
-        }
-        return new Response(200, ['status' => 'accepted', 'scan_id' => $scanId, 'findings' => count($findings), 'resolved' => $resolved]);
     }
 
     /** The envelope every payload shares: schema version, the authenticated device, and a sane timestamp. */
@@ -465,6 +530,9 @@ final class Ingestion
         }
         if (!is_string($v)) {
             throw new HttpError(422, 'validation_failed', "\"$field\" must be a string.");
+        }
+        if (preg_match('/[\x00-\x1F\x7F]/', $v)) {
+            throw new HttpError(422, 'validation_failed', "\"$field\" must not contain control characters.");
         }
         if (strlen($v) > $max) {
             throw new HttpError(422, 'validation_failed', "\"$field\" is too long (max $max characters).");

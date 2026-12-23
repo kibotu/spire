@@ -74,6 +74,67 @@ final class Portal
         );
     }
 
+    /**
+     * Suspicion flags for the access timeline. Pure and pattern-based on purpose:
+     * the portal knows event types and payloads, not people or schedules, and it
+     * must not claim more than the evidence carries (spec 5.7). The flags are
+     * evidence, not verdicts - an IP is not an identity, and a quiet night is
+     * not a clean one.
+     *
+     * Flagged, worst first: a success right after failures from the same source
+     * (a brute force that worked); a login as root (the hardened baseline
+     * forbids it - seeing it is a red event); a success from a source address
+     * with no earlier sighting on that device (a new source); failed
+     * authentication; severity at or above warning. sudo stays visible but
+     * unflagged: privilege use is the admin's daily work, the flag column is
+     * for attacks.
+     *
+     * @param list<array<string,mixed>> $rows newest first, as events() returns them
+     * @param array<string,string> $sourceHistory "device_key|src_ip" => first sighting,
+     *        as sourceHistory() returns it. Empty (the default): no new-source flag.
+     * @return list<array<string,mixed>> the same rows, each with 'suspicious' and 'flag'
+     */
+    public static function flagEvents(array $rows, array $sourceHistory = []): array
+    {
+        /** @var array<string,int> $lastFailure "device|src_ip" => unix time of the newest failure */
+        $lastFailure = [];
+        $out = [];
+        // Scan oldest first so a failure is only ever paired with a later success.
+        foreach (array_reverse($rows) as $row) {
+            $payload = json_decode((string)$row['payload'], true);
+            $payload = is_array($payload) ? $payload : [];
+            $type = (string)$row['event_type'];
+            $src = (string)($payload['src_ip'] ?? '');
+            $key = (string)$row['device_key'] . '|' . $src;
+            $ts = (int)strtotime((string)$row['observed_at']);
+            $flag = '';
+            if ($type === 'ssh.login_failed' || $type === 'sudo.login_failed') {
+                $flag = 'failed authentication';
+                if ($src !== '') {
+                    $lastFailure[$key] = $ts;
+                }
+            } elseif ($type === 'ssh.login_success') {
+                if ($src !== '' && isset($lastFailure[$key]) && $ts >= $lastFailure[$key] && $ts - $lastFailure[$key] <= 900) {
+                    $flag = 'brute force succeeded';
+                } elseif ((string)($payload['user'] ?? '') === 'root') {
+                    $flag = 'root login';
+                } elseif ($src !== '' && $sourceHistory !== [] && isset($sourceHistory[$key]) && strtotime($sourceHistory[$key]) >= $ts) {
+                    // The earliest sighting of this source on this device is this
+                    // event itself: the address introduces itself with a success
+                    // (spec 5.7: a success from an unrecognized source is worth a look).
+                    $flag = 'new source';
+                }
+            }
+            if ($flag === '' && in_array((string)$row['severity'], ['warning', 'error', 'critical'], true)) {
+                $flag = 'high severity';
+            }
+            $row['suspicious'] = $flag !== '';
+            $row['flag'] = $flag;
+            $out[] = $row;
+        }
+        return array_reverse($out); // back to newest first
+    }
+
     /** @return list<array<string,mixed>> */
     public function events(int $limit = 20, ?string $deviceKey = null): array
     {
@@ -86,6 +147,177 @@ final class Portal
             $params[] = $deviceKey;
         }
         return $this->db->all($sql . ' ORDER BY e.observed_at DESC, e.id DESC LIMIT ' . max(1, min($limit, 200)), $params);
+    }
+
+    /**
+     * When each source address was first seen, per device: "device_key|src_ip" =>
+     * first sighting. flagEvents() reads it to flag a successful login whose
+     * source has no earlier sighting on that device. The scan covers every stored
+     * event, not the display window - "new" means new to the device's whole history.
+     * shortcut: the JSON extraction scans the events table; retention (180 days)
+     * and the per-device rate limit bound it. Add a generated src_ip column with
+     * an index if the fleet outgrows that.
+     * @return array<string,string>
+     */
+    public function sourceHistory(): array
+    {
+        $map = [];
+        foreach ($this->db->all(
+            "SELECT d.device_key, JSON_UNQUOTE(JSON_EXTRACT(e.payload, '\$.src_ip')) AS src,
+                MIN(e.observed_at) AS first_seen
+             FROM {p}security_events e
+             JOIN {p}devices d ON d.id = e.device_id
+             WHERE JSON_EXTRACT(e.payload, '\$.src_ip') IS NOT NULL
+             GROUP BY d.device_key, JSON_UNQUOTE(JSON_EXTRACT(e.payload, '\$.src_ip'))"
+        ) as $row) {
+            // A payload without a real address (null, empty) is not a source.
+            $src = (string)$row['src'];
+            if ($src !== '' && $src !== 'null') {
+                $map[$row['device_key'] . '|' . $src] = (string)$row['first_seen'];
+            }
+        }
+        return $map;
+    }
+
+    /**
+     * The cross-device access timeline: security events from every device, newest
+     * first, each carrying its suspicion flags. The filters mirror the spec's
+     * network view: device, source address, event type, time range, flagged-only.
+     * @return array{items: list<array<string,mixed>>, total: int, limit: int, flagged: int, filters: string}
+     */
+    public function timeline(array $query): array
+    {
+        $where = [];
+        $params = [];
+        $label = [];
+
+        $deviceKey = trim((string)($query['device'] ?? ''));
+        if ($deviceKey !== '') {
+            // An unknown device key is a typo, not an empty result - say so.
+            if ($this->db->one('SELECT id FROM {p}devices WHERE device_key = ?', [$deviceKey]) === null) {
+                throw new HttpError(404, 'not_found', 'No such device.');
+            }
+            $where[] = 'd.device_key = ?';
+            $params[] = $deviceKey;
+            $label[] = 'device=' . $deviceKey;
+        }
+
+        $type = trim((string)($query['type'] ?? ''));
+        if ($type !== '') {
+            if (!preg_match('/^[a-z0-9_.:-]{1,64}$/', $type)) {
+                throw new HttpError(422, 'validation_failed', '"type" must match [a-z0-9_.:-], at most 64 characters.');
+            }
+            $where[] = 'e.event_type = ?';
+            $params[] = $type;
+            $label[] = 'type=' . $type;
+        }
+
+        $src = trim((string)($query['src'] ?? ''));
+        if ($src !== '') {
+            // Address characters only, and never longer than an IPv6 address:
+            // a filter that cannot match is a filter that would lie.
+            if (!preg_match('/^[0-9A-Fa-f.:]{3,45}$/', $src)) {
+                throw new HttpError(422, 'validation_failed', '"src" must be an IP address (3-45 characters of [0-9A-Fa-f.:]).');
+            }
+            $where[] = "JSON_UNQUOTE(JSON_EXTRACT(e.payload, '\$.src_ip')) = ?";
+            $params[] = $src;
+            $label[] = 'src=' . $src;
+        }
+
+        $hours = (int)($query['hours'] ?? 168);
+        if ($hours < 1 || $hours > 4320) {
+            throw new HttpError(422, 'validation_failed', '"hours" must be between 1 and 4320 (180 days, the retention window).');
+        }
+        $where[] = 'e.observed_at > DATE_SUB(NOW(), INTERVAL ? HOUR)';
+        $params[] = $hours;
+        $label[] = 'hours=' . $hours;
+
+        $limit = max(1, min((int)($query['limit'] ?? 200), 500));
+        $label[] = 'limit=' . $limit;
+
+        $flagged = strtolower(trim((string)($query['flagged'] ?? ''))) === '1';
+        if ($flagged) {
+            $label[] = 'flagged';
+        }
+
+        $sql = 'SELECT e.event_id, e.event_type, e.severity, e.source, e.payload, e.observed_at, e.received_at, d.device_key, d.name AS device_name
+                FROM {p}security_events e
+                JOIN {p}devices d ON d.id = e.device_id';
+        $items = $this->db->all(
+            $sql . ($where === [] ? '' : ' WHERE ' . implode(' AND ', $where)) . ' ORDER BY e.observed_at DESC, e.id DESC LIMIT ' . $limit,
+            $params,
+        );
+        $total = (int)$this->db->one(
+            'SELECT COUNT(*) n FROM {p}security_events e JOIN {p}devices d ON d.id = e.device_id'
+            . ($where === [] ? '' : ' WHERE ' . implode(' AND ', $where)),
+            $params,
+        )['n'];
+        // The flags need the device's whole source history, not just the window.
+        $items = self::flagEvents($items, $this->sourceHistory());
+        if ($flagged) {
+            $items = array_values(array_filter($items, fn(array $ev): bool => $ev['suspicious']));
+        }
+        return ['items' => $items, 'total' => $total, 'limit' => $limit, 'flagged' => count($items), 'filters' => implode('; ', $label)];
+    }
+
+    /**
+     * Events per hour of day (UTC) over a window - the hour chart on the timeline
+     * page. When the night hours light up, that is worth a look; a quiet hour,
+     * though, can also be a collection gap (spec 6: absence is not proof).
+     * shortcut: scans the events table; retention bounds it (as sourceHistory).
+     * @return list<array{hour: int, count: int}> hours 0-23, in order
+     */
+    public function hourActivity(?string $deviceKey = null, int $hours = 168): array
+    {
+        $buckets = array_fill(0, 24, 0);
+        foreach ($this->hourCounts($deviceKey, $hours) as $row) {
+            $buckets[(int)$row['h']] = (int)$row['n'];
+        }
+        $out = [];
+        foreach ($buckets as $hour => $count) {
+            $out[] = ['hour' => $hour, 'count' => $count];
+        }
+        return $out;
+    }
+
+    /**
+     * Event counts per type over a window, most common first - the type chart.
+     * Same scan stance as hourActivity(): retention bounds it.
+     * @return list<array{type: string, count: int}>
+     */
+    public function typeCounts(?string $deviceKey = null, int $hours = 168): array
+    {
+        [$where, $params] = $this->windowFilter($deviceKey, $hours);
+        $rows = $this->db->all(
+            'SELECT e.event_type AS type, COUNT(*) AS n FROM {p}security_events e'
+            . $where . ' GROUP BY e.event_type ORDER BY n DESC, e.event_type',
+            $params,
+        );
+        return array_map(fn(array $r): array => ['type' => (string)$r['type'], 'count' => (int)$r['n']], $rows);
+    }
+
+    /** Shared WHERE fragment for the chart queries: device scope + time window. @return array{0: string, 1: list<mixed>} */
+    private function windowFilter(?string $deviceKey, int $hours): array
+    {
+        $where = '';
+        $params = [];
+        if ($deviceKey !== null && $deviceKey !== '') {
+            $where = ' JOIN {p}devices d ON d.id = e.device_id WHERE d.device_key = ?';
+            $params[] = $deviceKey;
+        }
+        $where .= ($deviceKey !== null && $deviceKey !== '' ? ' AND' : ' WHERE') . ' e.observed_at > DATE_SUB(NOW(), INTERVAL ? HOUR)';
+        $params[] = $hours;
+        return [$where, $params];
+    }
+
+    /** Hour-of-day counts, one row per occupied hour (the raw form hourActivity() reshapes). */
+    private function hourCounts(?string $deviceKey, int $hours): array
+    {
+        [$where, $params] = $this->windowFilter($deviceKey, $hours);
+        return $this->db->all(
+            'SELECT HOUR(e.observed_at) AS h, COUNT(*) AS n FROM {p}security_events e' . $where . ' GROUP BY HOUR(e.observed_at)',
+            $params,
+        );
     }
 
     /** Trivy grades as stored, UNKNOWN included (migration 007). */
@@ -129,7 +361,7 @@ final class Portal
 
         $md = "# Trivy findings report\n\n";
         $md .= '- Generated: ' . gmdate('Y-m-d H:i:s') . " UTC\n";
-        $md .= '- Filters: ' . $data['filters'] . "\n";
+        $md .= '- Filters: ' . self::mdText($data['filters']) . "\n";
         $md .= '- Matching findings: ' . $data['total'];
         if (count($items) < $data['total']) {
             $md .= ' (showing the first ' . count($items) . ' — raise ?limit= for the rest)';
@@ -159,28 +391,43 @@ final class Portal
             ? "Upgrade the package to at least the fixed version.\n\n"
             : "No fixed version reported — check the advisory for a workaround.\n\n";
         foreach ($items as $i => $f) {
-            $device = trim("{$f['device_key']} {$f['os']} {$f['os_version']} {$f['architecture']}");
-            $md .= '### ' . ($i + 1) . ". {$f['severity']} · {$f['package_name']} · $device\n\n";
-            $ids = [$f['vulnerability_id']];
+            $device = trim(self::mdText((string)$f['device_key']) . ' ' . self::mdText((string)$f['os']) . ' '
+                . self::mdText((string)$f['os_version']) . ' ' . self::mdText((string)$f['architecture']));
+            $md .= '### ' . ($i + 1) . '. ' . self::mdText((string)$f['severity']) . ' · ' . self::mdText((string)$f['package_name']) . " · $device\n\n";
+            $ids = [self::mdText((string)$f['vulnerability_id'])];
             foreach ((array)json_decode((string)$f['aliases'], true) as $alias) {
-                $ids[] = (string)$alias;
+                $ids[] = self::mdText((string)$alias);
             }
             $md .= '- IDs: ' . implode(', ', $ids) . "\n";
-            $md .= '- Target: ' . $f['target'] . "\n";
-            $md .= '- Version: ' . ($f['installed_version'] === '' ? '(not reported)' : $f['installed_version'])
-                . ($f['fixed_version'] !== '' ? ' → ' . $f['fixed_version'] : '') . "\n";
+            $md .= '- Target: ' . self::mdText((string)$f['target']) . "\n";
+            $md .= '- Version: ' . ($f['installed_version'] === '' ? '(not reported)' : self::mdText((string)$f['installed_version']))
+                . ($f['fixed_version'] !== '' ? ' → ' . self::mdText((string)$f['fixed_version']) : '') . "\n";
             if ($f['cvss'] !== null) {
-                $md .= '- CVSS: ' . $f['cvss'] . "\n";
+                $md .= '- CVSS: ' . self::mdText((string)$f['cvss']) . "\n";
             }
-            if ($f['url'] !== null && $f['url'] !== '') {
+            if (is_string($f['url']) && preg_match('#^https?://[^\s<>`\x00-\x1F\x7F]+$#', $f['url'])) {
                 $md .= '- Advisory: <' . $f['url'] . ">\n";
             }
             if ($fixable) {
-                $md .= '- Action: upgrade `' . $f['package_name'] . '` to >= `' . $f['fixed_version'] . "`\n";
+                $md .= '- Action: upgrade `' . self::mdCode((string)$f['package_name']) . '` to >= `' . self::mdCode((string)$f['fixed_version']) . "`\n";
             }
             $md .= "\n";
         }
         return $md;
+    }
+
+    /** Device-controlled text on a Markdown line: flatten controls, escape inline markers. */
+    private static function mdText(string $s): string
+    {
+        $s = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $s) ?? '';
+        return addcslashes($s, "\\`*_{}[]()#!|<>");
+    }
+
+    /** Safe code-span content: no control characters and no backtick to close the span. */
+    private static function mdCode(string $s): string
+    {
+        $s = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $s) ?? '';
+        return str_replace('`', "'", $s);
     }
 
     /**
@@ -290,7 +537,11 @@ final class Portal
                  ORDER BY FIELD(severity, 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'), package_name LIMIT 100",
                 [$id],
             )),
-            'events' => $this->events(20, $deviceKey),
+            // The access timeline reads a deeper window than the overview's glance:
+            // a brute force pattern needs the failure and the success in one view.
+            'events' => $this->events(100, $deviceKey),
+            // Whole-device source history, so the page can flag a new source too.
+            'source_history' => $this->sourceHistory(),
             'alerts' => $this->db->all(
                 'SELECT r.name AS rule, a.service_name, a.status, a.detail, a.opened_at, a.resolved_at
                  FROM {p}alerts a JOIN {p}alert_rules r ON r.id = a.rule_id
@@ -301,8 +552,8 @@ final class Portal
     }
 
     /**
-     * One row per grade + package + version pair: a package with a dozen CVEs (the
-     * hplip rows on navi) collapses to a single line and the IDs travel with it.
+     * One row per grade + package + version pair: a package with a dozen CVEs
+     * collapses to a single line and the IDs travel with it.
      * The worst score, the oldest sighting and the freshest scan carry over.
      * @return list<array<string,mixed>>
      */

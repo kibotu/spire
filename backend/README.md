@@ -11,6 +11,7 @@ minimal signed-in portal. The project overview, features and deploy guide are in
 | `/api/v1/admin/…` | Portal side: admin session (browser) or `X-API-Key: <service_key>` (scripts) |
 | `/` | Portal overview — signed in only |
 | `/device.php?d=<key>` | Per-device detail |
+| `/timeline.php` | Per-device access timeline (`?d=<key>`; no key = picker) — filters by type, src, window, flagged-only; hour-of-day + by-type charts on vendored d3 7.9.2 |
 | `/login.php` `/logout.php` | The one admin account from `secrets.yml` |
 
 ## Everyday
@@ -41,7 +42,7 @@ accepted — that is the offline-queue replay path — while far-future ones are
 | POST | `/metrics` | device | metric samples `{name, value}` (≤ 500/batch) |
 | POST | `/inventory` | device | `packages[]`, `containers[]`, `runtimes[]` (last-known state) |
 | POST | `/service-checks` | device | `{service, status: ok\|error, latency_ms?, error_category?}` |
-| POST | `/events` | device | security/system events with unique `event_id` (≤ 250/batch) |
+| POST | `/events` | device | security/system events with unique `event_id` (≤ 250/batch); per-event `observed_at` overrides the batch timestamp — the timeline needs every event's own moment |
 | POST | `/trivy` | device | scan `{scan_id, target, status, findings[]}` (≤ 500 findings) |
 | GET | `/admin/summary` | admin | dashboard polling payload |
 | GET | `/admin/devices` · `/{key}` | admin | registry / one device with all its data |
@@ -50,6 +51,7 @@ accepted — that is the offline-queue replay path — while far-future ones are
 | DELETE | `/admin/devices/{key}` | admin + CSRF | disable + revoke (data stays) |
 | DELETE | `/admin/devices/{key}/purge` | admin + CSRF | **hard delete**: device + all its data |
 | GET | `/admin/alerts` · `/admin/events` | admin | alert and event history |
+| GET | `/admin/timeline` | admin | cross-device access timeline, flagged: filters `device`, `src`, `type`, `hours` (1–4320, default 168), `flagged=1`, `limit` (≤ 500) |
 | GET | `/admin/trivy/findings` | admin | findings with filters: `severity` (comma list), `status` (`open`/`resolved`), `fixable=1`, `device`, `limit` (≤ 20000) |
 | GET | `/admin/trivy/report.md` | admin | same filters, downloads `report.md` — markdown for coding agents: fixable and no-fix sections, most severe first, package + fixed version + advisory per finding |
 | POST | `/admin/evaluate` | admin + CSRF | run the alert evaluator now |
@@ -61,6 +63,37 @@ health and admin **reads** and nothing else. Browser (session) writes must echo
 `X-CSRF-Token`; service-key calls are exempt (a foreign page cannot set that header). A
 device token never reaches any admin endpoint, a session never runs migrations, and the api
 key never writes. Nothing on the API is anonymous — `/health` included.
+
+## Alert rules
+
+`src/Alerts.php` evaluates (cron `bin/evaluate-alerts.php`, or the piggyback):
+`device_unreachable`, `service_down`, `ssh_brute_force`, `unknown_ssh_login`,
+`disk_space`, `cpu_high`, `temperature_high`, `critical_vulnerability`,
+`high_vulnerability`. Thresholds live in an `alerts:` block of `secrets.yml`
+(spec §17 defaults built in); `alerts.temperature.devices.<device_key>` overrides
+the temperature ceiling per device. The rules that need a collector that does not
+exist yet — container health, new accounts, listening ports, router events — are
+deliberately absent: a rule over empty data would be a lie.
+
+The metric rules read three metric names the collectors must honour:
+`cpu.util_percent`, `disk.free_percent`, `hw.temp_celsius` (one sample per device
+per name; the newest wins). No collector sends them yet — the Pi bridge and the
+future agent are where they come from.
+
+## Alert mail
+
+Alerts mail the portal admin (`production.admin_email`) through PHP `mail()` — the
+trail-app way: `multipart/alternative` (text + HTML), no SMTP client, no dependency.
+Every open or recovery transition notifies once and records the outcome in
+`alert_deliveries` (`sent`, plus `failed`/`not_configured` when mail() refused or no
+recipient is configured); a failed open-alert delivery retries on later evaluations —
+five attempts at 5/10/20/40/80-minute spacing, then it stops. `From:` derives from
+`app.base_url`. No sendmail on the host means mail() refuses and the record says so;
+the alert itself still stands (spec 10).
+
+The daily digest (`src/Digest.php`, `bin/send-digest.php`, plus a piggyback in
+`Api::handle`) mails open alerts, yesterday's recoveries and open findings once a
+day; `digest_log` (migration 008) is the once-a-day guard.
 
 ## Database
 

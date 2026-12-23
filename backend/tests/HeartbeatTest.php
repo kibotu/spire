@@ -128,4 +128,16 @@ final class HeartbeatTest extends ApiTestCase
         ], $this->deviceToken($device));
         $this->assertSame(422, $status);
     }
+
+    public function testInvalidEmbeddedCheckRollsBackTheHeartbeat(): void
+    {
+        $device = $this->provision('Pi One');
+        $payload = $this->fullPayload($device);
+        $payload['services'][1]['status'] = 'maybe';
+        [$status] = $this->call('POST', '/heartbeat', $payload, $this->deviceToken($device));
+        $this->assertSame(422, $status);
+        $this->assertNull($this->deviceRow($device['device_key'])['last_seen_at'], 'a refused heartbeat must not mark the device seen');
+        $this->assertSame(0, (int)$this->db->one('SELECT COUNT(*) n FROM {p}heartbeats')['n']);
+        $this->assertSame(0, (int)$this->db->one('SELECT COUNT(*) n FROM {p}service_checks')['n'], 'the valid check before the invalid one rolled back too');
+    }
 }

@@ -48,6 +48,15 @@ final class Retention
                 [$days],
             );
         }
+        // Scans are history too, but keep any scan that still owns an open finding
+        // (FK cascade would delete it); trivy_findings retention handles the rest.
+        $days = max(1, (int)$this->config->get('retention.vulnerability_history_days', self::DEFAULTS['vulnerability_history_days']));
+        $deleted['trivy_scans'] = $this->db->run(
+            "DELETE s FROM {p}trivy_scans s
+             LEFT JOIN {p}trivy_findings f ON f.scan_id = s.id AND f.status = 'open'
+             WHERE s.started_at < DATE_SUB(NOW(), INTERVAL ? DAY) AND f.id IS NULL",
+            [$days],
+        );
         return $deleted;
     }
 }

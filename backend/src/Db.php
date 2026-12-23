@@ -58,4 +58,20 @@ final class Db
     {
         return (int)$this->pdo->lastInsertId();
     }
+
+    /** Run $fn in one transaction; any throwable rolls the whole unit back. @template T @param callable(): T $fn @return T */
+    public function transaction(callable $fn): mixed
+    {
+        $this->pdo->beginTransaction();
+        try {
+            $result = $fn();
+            $this->pdo->commit();
+            return $result;
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
 }

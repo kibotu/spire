@@ -9,19 +9,20 @@ are tracked at the bottom.
 
 ## Steps
 
-- [x] **0. Read spec + reference project** — `spec/spec.md`, `E:\repositories\PingPongMap\backend`
-  (run/test/deploy pattern, docker mirror, secrets.yml-as-source-of-truth, migrations, smoke tests).
+- [x] **0. Read spec + reference project** — `spec/spec.md`, the reference project's
+  `backend/` (run/test/deploy pattern, docker mirror, secrets.yml-as-source-of-truth,
+  migrations, smoke tests).
   - verify: reference scripts and layout understood; port plan set (Spire local: web **18081**, db **33082**).
 - [x] **1. Repo skeleton** — `backend/composer.json`, `phpunit.xml`, `.gitignore`,
   `docker-compose.yml` (with `name: spire` — see incident below), `docker/Dockerfile`,
   `docker/initdb/01-test-db.sql`.
   - verify: `docker compose up -d --wait` → both containers healthy.
   - **Incident (fixed):** both projects' compose dirs are named `backend`, so the first Spire
-    `up` collided with PingPongMap's stack (same project name → same containers, same
+    `up` collided with the reference project's stack (same project name → same containers, same
     `backend_dbdata` volume → `Access denied for user 'spire'`). Fixed by pinning
     `name: spire` in the compose file (own containers `spire-*`, own volume `spire_dbdata`)
-    and rebuilding + restarting PingPongMap's stack in its own folder — its data volume was
-    never touched and its health endpoint answers again (401 without key = its normal).
+    and rebuilding + restarting the reference project's stack in its own folder — its data
+    volume was never touched and its health endpoint answers again (401 without key = its normal).
 - [x] **2. Core src** — `Config`, `Db`, `Migrator`, `Request`, `Response`, `Router`,
   `HttpError`, `Cookies`, `Sessions`, `Caller`, `Audit` (namespace `Spire\`).
   - verify: all files load (composer autoload + phpunit bootstrap); `php -l` clean via container.
@@ -63,7 +64,7 @@ are tracked at the bottom.
   - **Incident 2 (fixed):** PowerShell 5.1 reads BOM-less UTF-8 as CP1252, where the
     `✓`/`—`/`→` bytes decode to quote characters and scramble the parser — the first
     broken dry-run skipped the guards. All `.ps1` files are now ASCII-only. A read-only
-    GET confirmed `spire.kibotu.net` still serves the hosting provider's placeholder
+    GET confirmed the production domain still serves the hosting provider's placeholder
     page: nothing was uploaded by the broken run.
   - **Incident 3 (fixed, first real deploy attempt 2026-12-22 12:47):** lftp died with
     `source: spire-deploy-lftp.txt: No such file or directory`. Root cause, proven by
@@ -84,7 +85,7 @@ are tracked at the bottom.
     or `$env:SPIRE_LFTP_CA_FILE`) next to the script and references it by bare name —
     this Cygwin lftp mangles Windows absolute paths in `set` values. Verified: real
     connect + login + listing (rc=0), dry-run clean, scratch files cleaned up.
-  - **Incident 5 (resolved 2026-12-22): every URL on spire.kibotu.net returned 403**
+  - **Incident 5 (resolved 2026-12-22): every URL on the production domain returned 403**
     ("Server unable to read htaccess file"). The leading suspect was file modes — lftp
     uploads everything 750 — but a live `chmod -R 755` probe changed nothing (kasserver
     appears to ignore remote chmod), and the site came up healthy on its own (domain was
@@ -100,7 +101,7 @@ are tracked at the bottom.
     migrate route audited *before* running migrations, but `audit_log` is created by
     migration 001 — on a fresh database the audit INSERT hit a missing table. (The 500,
     rather than the 503 the front controller answers for a dead connection, also proved
-    the `d0497527` database itself was reachable.) Fix: audit after `run()`, plus a
+    the production database itself was reachable.) Fix: audit after `run()`, plus a
     regression test that drops every table and migrates through the API
     (`testMigrateOnAFreshDatabase`) — the local suite had never exercised the
     fresh-database path, which is exactly how production met it.
@@ -154,7 +155,7 @@ are tracked at the bottom.
       evaluate — those need the service key or a portal session with CSRF. Ingestion keeps
       per-device tokens (a shared key on device endpoints would be weaker, not stronger —
       per-device revocation is the point). Failed portal logins throttled per IP (20/h;
-      the secrets.yml block had PingPongMap-era "off" values). Covered by `AuthTiersTest`.
+      the secrets.yml block had reference-project-era "off" values). Covered by `AuthTiersTest`.
     - **Device removal UX**: removed (disabled) devices now **leave the portal list and the
       counts** (data stays in the database — the spec's evidence stance); the detail page of
       an already-removed device shows a status note instead of a dead button; a successful
@@ -183,6 +184,31 @@ are tracked at the bottom.
       cannot grow `rate_limits` forever. Covered by `LoginGuardTest` (virtual clock,
       deterministic) and an end-to-end check: five wrong passwords then a throttled
       sixth, and a correct login still yields a session.
+  - **Access-log mechanism (2026-12-23):** the access timeline is real now. Server
+    side: `observed_at` is per event — a batch used to stamp every event with the
+    ship time, which makes a timeline a lie (tests in `EventsTest`, flags in
+    `Portal::flagEvents`: failed auth, a brute force that succeeded, root logins,
+    high severity — evidence, not verdicts, spec 5.7). The device side is the
+    journald bridge in `docs/pi-integration.md` §5, deployed as an ansible role:
+    incremental cursor, a spool that survives server outages (capped, drops
+    logged), event ids carrying boot + seqnum so replays dedupe. Version 0.3.0.
+    Suite green: 86 tests, 338 assertions. Research verified against current
+    sources 2026-12-23: trixie sshd/sudo/logind journal wording, the Raspberry
+    Pi OS volatile-journal trap (raspberry-pi/trixie-feedback#55 — the role makes
+    the journal persistent first, or the weekly reboot eats the history), and the
+    old guide recipe's `@base64` event ids that the server validator rejects.
+  - **Access-log field-name fix (2026-12-23, found on the real box):** the bridge
+    collected nothing, silently — journalctl's JSON names the message `MESSAGE`,
+    not `_MESSAGE` (and the clock `__REALTIME_TIMESTAMP`, not the `__REALTIMESTAMP`
+    the guide's recipe invented): the transform read keys that do not exist, and
+    every run exited 0 with an empty batch. Also real-world wording, verified
+    against the first Pi's journal: sudo 1.9.x drops the `sudo:` prefix and the
+    TTY field; sessions ride logind's `New session N of user X.` plus the ssh PAM
+    stack's close; systemd 254+ unit messages are `Started UNIT - DESCRIPTION.`.
+    ansible's `BECOME-SUCCESS` plumbing (621 of that box's 1863 sudo records) is
+    filtered — it buries the timeline. The fixture test now carries the real field
+    names; verified on the live journal: 208 events from one boot, correct users,
+    sources and timestamps.
 - [x] **8. Secrets wiring** — `secrets.yml`: `production.admin_password_hash` added (empty —
     **you must set it**: `docker compose exec web php -r "echo password_hash('your-password', PASSWORD_DEFAULT);"`,
     deploy refuses until then); `production.service_key` generated locally; `local:` block
@@ -198,17 +224,125 @@ are tracked at the bottom.
   (58 phpunit tests + 16 smoke checks → build → FTPS upload → migrate → verify).
   Remote state: all 6 migrations applied, portal live (health 200 / login 200 /
   http→https 301), device round trip proven (provision → heartbeat → revoke), admin
-  account configured. `database.*` (`d0497527`) verified working — the migrations ran
-  on it. `ftp.*` verified: `w022a951` is Spire's *own* account (correction to an
-  earlier note: `pingpong.kibotu.net` is not on it — nothing there needed replacing).
+  account configured. `database.*` (the production database) verified working — the
+  migrations ran on it. `ftp.*` verified: the FTP account is Spire's *own* (correction
+  to an earlier note: the reference project's domain is not on it — nothing there
+  needed replacing).
 - [ ] **11. First commit** — the repo has no commits yet; `git add` + commit when happy
   (not automated on purpose). `vendor/` and `build/` are gitignored; `secrets.yml` is
   gitignored by both the root and backend ignore files.
+- [x] **12. Cross-device access timeline (the visualization slice)** — the pending
+  timeline items from handover.md, all of them:
+  - `Portal::timeline()` + `GET /admin/timeline`: every device's security events in one
+    chronological view, filtered by device / event type / source address / time window /
+    flagged-only (the spec's network-view filters), flags computed server-side.
+  - `Portal::hourActivity()`: 24 hour-of-day bars over the last 7 days on the timeline
+    page — the "offered, not built" item. Server-rendered CSS, no JS.
+  - `Portal::sourceHistory()` + a `new source` flag in `Portal::flagEvents()`: a
+    successful login whose source address has no earlier sighting on that device.
+    History-based — no registry needed; the handover's blocker does not apply.
+  - `public/timeline.php` (nav link, shareable GET-param filters), the per-device page
+    gets the new-source flag too, smoke checks in test.sh/test.ps1. Version 0.4.0.
+  - verify: `.\test.ps1` green — 92 tests, 382 assertions (was 86/338) + 23 smoke
+    checks (was 21), including the /timeline.php answer and the bad-filter-is-a-form-
+    error check. Live eyeball on the mirror: provision → ingest a failure/success pair
+    and a first-ever address → all three flags render (brute force succeeded, failed
+    authentication, new source); the eye device was purged afterwards.
+
+- [x] **13. Timeline: per device, graphs on self-hosted d3 (owner request, 2026-12-23)** —
+  the owner redirected the timeline slice: it should be **per device**, and the graphs
+  should use **self-hosted d3** (no CDN — the CSP is `default-src 'self'` anyway, and a
+  pinned local copy is what the deploy ships):
+  - Vendor `d3.min.js` **7.9.2** at `public/assets/d3.min.js` (280 KB, sha256
+    `912111098EA99503A6F4967361D2BBDC9DBF58CF9C678C8E27E5B02D1A07F0C1`, verified
+    identical from jsdelivr and unpkg). NOT under `public/assets/vendor/`: deploy.sh's
+    rsync carries `--exclude vendor` at every level and would silently drop it.
+  - `timeline.php` becomes per device: `?d=<key>` shows that device's timeline; no
+    `d` shows a device picker; unknown `d` is a 404. The cross-device mix is gone.
+  - Two charts, server-computed data embedded in the page, rendered by
+    `assets/timeline.js` (~70 lines, d3): events per hour of day (the window) and
+    events by type. The CSS bars go; the server-rendered event table stays — the
+    substance works with JS off, the charts are the shape.
+  - `Portal::hourActivity()` gains device scope + an hours window (was days);
+    new `Portal::typeCounts()`. Both bounded by retention, `shortcut:` comments kept.
+  - Version 0.5.0. Smoke: picker answers, device view answers, d3 is served,
+    unknown device 404s.
+  - verify: `.\test.ps1` green — 93 tests, 390 assertions (was 92/382) + 25 smoke
+    checks (was 23). Verified in Chrome on the mirror: d3 7.9.2 loads from the
+    vendored copy, 24 hour bars + 6 labels + 4 type bars render, tooltips carry
+    the counts, bar fill picks up the dark-mode CSS variable, flags render
+    (brute force succeeded outranks new source, as designed). The eye device was
+    purged afterwards.
+
+- [x] **14. Email delivery via PHP mail(), the trail-app way (owner request, 2026-12-23)** —
+  owner: use the trail app's (`D:\repositories\trail\backend`) PHP mailing instead of SMTP.
+  Trail's `EmailService` shape, copied in spirit: `mail()` with a
+  `multipart/alternative` body (text + HTML), MIME/From/Reply-To/X-Mailer headers,
+  bool return, `error_log` on failure. No SMTP client, no dependency — the host's
+  sendmail path delivers.
+  - `src/Mailer.php`: transport is a constructor argument (default = trail-shaped
+    `mail()` wrapper) so tests assert behavior without a mail server. Recipient is
+    `production.admin_email` (the portal's one account); From/Reply-To derive from
+    `app.base_url` — no new config keys.
+  - `Alerts::open()/resolve()` now send on transition and record the real outcome in
+    `alert_deliveries` (`sent` + `failed`/`not_configured`/`sent`) — spec 10: the
+    record exists even when delivery fails. Recovery transitions notify too.
+  - Bounded retry (spec 10): open alerts with no successful delivery retry up to 5
+    times with exponential spacing (5/10/20/40/80 min) on later evaluations.
+    Failed *recovery* emails are recorded, not retried — the portal shows the state.
+  - Version 0.6.0. Daily digest stays pending (separate feature, not asked for).
+  - verify: `.\test.ps1` green — 99 tests, 432 assertions (was 93/390), smoke 25
+    unchanged. Live on the mirror: fresh stale device → alert opens → `mail()`
+    attempted (the container has no sendmail: exit 127, logged) → the delivery row
+    says `sent=0 / failed` with the alert detail — the record tells the truth
+    either way; purged afterwards. The mirror's three stale smoke alerts retried
+    once each and stopped at the cap, as designed.
+
+- [x] **15. The rest of spec §10: alert rules + daily digest (owner: "fix all", 2026-12-23)** —
+  every rule with a data source that exists today gets implemented; the ones without
+  a collector are named, not faked:
+  - New rules (migration 008 inserts them): `ssh_brute_force` (N failures from one
+    source in a window, defaults 5/600 s; resolves when the source goes quiet past
+    the window), `unknown_ssh_login` (a success whose source has no earlier sighting
+    on that device — the timeline's new-source flag, as an alert; resolves once the
+    source is seen again), `disk_space` (latest `disk.free_percent` below warning/
+    critical percent, defaults 15/5), `cpu_high` (mean `cpu.util_percent` over the
+    duration window above 90 for 300 s), `temperature_high` (latest `hw.temp_celsius`
+    above a per-device threshold, default 70), `critical_vulnerability` and
+    `high_vulnerability` (open findings of that grade without an alert yet; resolve
+    when no open finding remains for the package — a resolved finding is the spec's
+    "successful comparable scan confirms absence").
+  - Metric names are a convention the collectors must honour, documented in the
+    backend README: `cpu.util_percent`, `disk.free_percent`, `hw.temp_celsius`.
+    No collector sends them yet — the rules are correct logic waiting for data, and
+    the tests seed the samples the way a collector would.
+  - Daily digest (spec §10): `src/Digest.php` + `bin/send-digest.php` + a piggyback
+    in `Api::handle`, at most one per day (guard: `digest_log` from migration 008).
+    Contents: open alerts, resolved since yesterday, open findings by grade.
+  - NOT built, named honestly: `container_unhealthy`, `new_privileged_account`,
+    `new_listening_port`, `router_port_forward_change` — no collector sends that
+    data today (Docker events, useradd, socket inventory, router syslog are phases
+    4–5). A rule over empty data would be a lie.
+  - Thresholds configurable through an `alerts:` block in `secrets.yml` (spec §17
+    defaults built in; `alerts.temperature.devices.<key>` overrides per device).
+  - Version 0.7.0.
+  - verify: `.\test.ps1` green — 108 tests, 496 assertions (was 99/432), smoke 25
+    unchanged; migration 008 applied on the mirror. One test per rule class (open +
+    recovery), digest once-per-day guard, digest content.
+  - Found while testing: the container has no sendmail, and the piggybacked
+    evaluator's alerts made `mail()` warn into PHPUnit ("OK, but there were issues"
+    = a failed deploy gate). Fix: `Mailer` skips `mail()` when `sendmail_path` names
+    a binary that is not there — the delivery record stays honest, the warning goes.
+  - Live on the mirror: five failures from one address + a first-ever login from
+    another + a stale device → three alerts (brute force and unknown login carry
+    their source in `service_name`), deliveries recorded `failed` (no sendmail here);
+    `bin/send-digest.php` ran once and the second invocation on the same day said
+    "already ran" — the guard works across processes. Purged afterwards.
 
 ## Known leftovers (deliberate, not bugs)
 
 - `secrets.yml` still carries `production.api_key`, `nickname_salt`, `entry_hash_salt` and a
-  `d0497527` database block from the copy-paste origin — Spire's code reads none of them
+  stale database block from the copy-paste origin — Spire's code reads none of them
   (the salts were re-randomised on 2026-12-22 anyway; only `encryption_key` is actually used,
   for session-CSRF HMACs). Clean the file when you rewrite it for your server.
 - `network_events` table exists but nothing ingests it yet (phase-5 router relay will).
@@ -221,7 +355,9 @@ are tracked at the bottom.
 - Email alert delivery + daily digest (spec §10).
 - Patch dashboard UI + acknowledge/accept-risk workflow (spec §9); finding statuses
   `open|resolved` only for now.
-- Unified timeline, network/router telemetry, Pi-hole/Docker-specific collectors,
+- Full unified timeline (the per-device access timeline with suspicion flags
+  landed 2026-12-23; cross-device view and the rest of phase 4 still pending),
+  network/router telemetry, Pi-hole/Docker-specific collectors,
   Wazuh PoC decision (spec phases 4–6).
 - `apidocs/openapi.json` + route-parity test (the reference's `OpenApiTest` pattern) once
   the API surface stabilises.

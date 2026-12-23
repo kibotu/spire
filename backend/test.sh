@@ -26,6 +26,9 @@ curl -s -o /dev/null -c "$JAR" localhost:18081/dev-login.php
 check "$(code -b "$JAR" localhost:18081/)" 200 "portal after dev sign-in"
 check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'Spire v')" 1 "the footer carries the version"
 check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'dashboard.js')" 1 "signed-in pages load the portal JS"
+check "$(code -b "$JAR" localhost:18081/timeline.php)" 200 "the timeline picker answers"
+check "$(code -b "$JAR" localhost:18081/assets/d3.min.js)" 200 "the vendored d3 is served"
+check "$(curl -s localhost:18081/assets/d3.min.js | grep -c 'v7.9.2')" 1 "the vendored d3 carries its pinned version"
 check "$(code -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{"name":"smoke"}' localhost:18081/api/v1/admin/devices)" 403 "session write without CSRF refused"
 CSRF=$(awk '$6=="spire_csrf"{print $7}' "$JAR")
 check "$(code -b "$JAR" -X POST -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' -d '{"name":"smoke"}' localhost:18081/api/v1/admin/devices)" 201 "session write with CSRF accepted"
@@ -43,7 +46,14 @@ check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" localhost:18081/api/v1/adm
 curl -s -o /dev/null -X DELETE -H "X-API-Key: $SERVICE_KEY" "localhost:18081/api/v1/admin/devices/$DEV_KEY"
 check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\"}" localhost:18081/api/v1/heartbeat)" 401 "a revoked device stops reporting"
 
-# Sign out: the session dies server-side, not just in the browser.
-curl -s -o /dev/null -b "$JAR" -c "$JAR" localhost:18081/logout.php
+# The timeline is per device: its page answers, an unknown key is a 404, and a
+# revoked device keeps its timeline (evidence stays after the device leaves).
+check "$(code -b "$JAR" "localhost:18081/timeline.php?d=$DEV_KEY")" 200 "the device timeline answers"
+check "$(code -b "$JAR" "localhost:18081/timeline.php?d=nope")" 404 "an unknown device is a 404"
+
+# Sign out: POST + CSRF; the session dies server-side, not just in the browser.
+check "$(code -b "$JAR" localhost:18081/logout.php)" 405 "logout requires POST"
+check "$(code -b "$JAR" -X POST localhost:18081/logout.php)" 403 "logout without CSRF refused"
+curl -s -o /dev/null -b "$JAR" -c "$JAR" -X POST -d "csrf=$CSRF" localhost:18081/logout.php
 check "$(code -b "$JAR" localhost:18081/)" 302 "the signed-out session is dead server-side"
 echo "  ok   smoke complete"

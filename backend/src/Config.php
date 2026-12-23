@@ -57,6 +57,26 @@ final class Config
         return $node;
     }
 
+    /** Trusted reverse-proxy IPs whose X-Forwarded-* headers may be believed. Empty by default. @return list<string> */
+    public function trustedProxies(): array
+    {
+        $v = $this->get('security.trusted_proxies', []);
+        if (is_string($v)) {
+            $v = explode(',', $v);
+        }
+        if (!is_array($v)) {
+            return [];
+        }
+        $out = [];
+        foreach ($v as $proxy) {
+            $proxy = is_string($proxy) ? trim($proxy) : '';
+            if ($proxy !== '' && filter_var($proxy, FILTER_VALIDATE_IP) !== false) {
+                $out[] = $proxy;
+            }
+        }
+        return $out;
+    }
+
     /** Secret as raw bytes: `base64:...` values are decoded. */
     public function key(string $path): string
     {

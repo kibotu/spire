@@ -8,14 +8,18 @@ $root = dirname(__DIR__); // public/ sits directly under the app root
 require $root . '/vendor/autoload.php';
 require __DIR__ . '/_layout.php';
 
-use Spire\{Config, Db, Sessions, Audit, Cookies, LoginGuard};
+use Spire\{Config, Db, Sessions, Audit, Cookies, LoginGuard, Request};
 
 $config = Config::load($root . '/secrets.yml');
 $db = new Db($config);
 $sessions = new Sessions($db, $config);
 $audit = new Audit($db);
 $loginGuard = new LoginGuard($config, $db);
-$ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+$ip = Request::clientIp(
+    (string)($_SERVER['REMOTE_ADDR'] ?? ''),
+    isset($_SERVER['HTTP_X_FORWARDED_FOR']) ? (string)$_SERVER['HTTP_X_FORWARDED_FOR'] : null,
+    $config->trustedProxies(),
+);
 
 $next = safeNext(isset($_REQUEST['next']) ? (string)$_REQUEST['next'] : null);
 $error = '';
@@ -33,12 +37,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $password = (string)($_POST['password'] ?? '');
         $adminEmail = strtolower((string)$config->get('production.admin_email', ''));
         $hash = (string)$config->get('production.admin_password_hash', '');
-        // One account, one comparison; a wrong email and a wrong password look the same.
-        if ($hash !== '' && $adminEmail !== '' && strtolower($email) === $adminEmail && password_verify($password, $hash)) {
+        // Always run the hash check when configured: the timing no longer reveals
+        // whether the email matches. A wrong email and a wrong password look the same.
+        $passwordOk = $hash !== '' && password_verify($password, $hash);
+        if ($passwordOk && $adminEmail !== '' && strtolower($email) === $adminEmail) {
             $loginGuard->recordSuccess($ip); // a working login clears the failure counters
             $session = $sessions->create($_SERVER['HTTP_USER_AGENT'] ?? null, $_COOKIE[Sessions::COOKIE] ?? null);
             $audit->write('admin', 'login.ok', $email);
-            foreach ($sessions->loginCookies($session, is_https()) as $cookie) {
+            foreach ($sessions->loginCookies($session, is_https($config)) as $cookie) {
                 header('Set-Cookie: ' . $cookie, false);
             }
             header('Location: ' . $next, false);
@@ -52,7 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 // Fresh guard cookie for the form (or after a failed attempt): random, short-lived, not HttpOnly.
 $guardValue = bin2hex(random_bytes(16));
-header('Set-Cookie: ' . Cookies::set('spire_login_guard', $guardValue, 600, is_https(), '/', httpOnly: false));
+header('Set-Cookie: ' . Cookies::set('spire_login_guard', $guardValue, 600, is_https($config), '/', httpOnly: false));
 
 $messages = [
     'invalid' => 'Email or password is wrong.',

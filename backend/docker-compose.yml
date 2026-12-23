@@ -1,6 +1,6 @@
 # Local mirror of production. Credentials match the `local:` block in secrets.yml.
-# Ports differ from PingPongMap's mirror (18080/33081) so both can run side by side.
-# `name` keeps project, containers, image and volume out of PingPongMap's `backend-*` names.
+# Ports differ from the reference project's mirror (18080/33081) so both can run side by side.
+# `name` keeps project, containers, image and volume out of the reference project's `backend-*` names.
 name: spire
 services:
   db:

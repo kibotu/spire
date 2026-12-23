@@ -10,7 +10,7 @@ namespace Spire;
  */
 final class Api
 {
-    public const VERSION = '0.2.0';
+    public const VERSION = '0.7.0';
     public const BASE = '/api/v1';
 
     public readonly Router $router;
@@ -22,6 +22,7 @@ final class Api
     private readonly Audit $audit;
     private readonly Migrator $migrator;
     private readonly Retention $retention;
+    private readonly Digest $digest;
 
     /** @param int|null $ingestPerMinute lowers the per-device ingestion limit (tests); null = production default */
     public function __construct(private readonly Config $config, Db $db, ?string $migrationsDir = null, ?int $ingestPerMinute = null)
@@ -29,10 +30,11 @@ final class Api
         $this->audit = new Audit($db);
         $this->devices = new Devices($db, $this->audit);
         $this->ingestion = new Ingestion($db, $this->devices, $ingestPerMinute ?? 120, 2000);
-        $this->alerts = new Alerts($db);
+        $this->alerts = new Alerts($db, new Mailer($config), $config);
         $this->portal = new Portal($db);
         $this->sessions = new Sessions($db, $config);
         $this->retention = new Retention($db, $config);
+        $this->digest = new Digest($db, new Mailer($config), $config);
         $this->migrator = new Migrator($db, $migrationsDir ?? dirname(__DIR__) . '/migrations');
         $this->router = new Router();
         $this->routes();
@@ -58,11 +60,23 @@ final class Api
             );
             $response = $this->router->dispatch($r);
             // No cron on shared hosting: alert evaluation and retention ride along on API traffic now and then.
+            // Maintenance must never turn a successful request into a 500.
+            $background = static function (callable $job): void {
+                try {
+                    $job();
+                } catch (\Throwable $e) {
+                    error_log((string)$e);
+                }
+            };
             if (random_int(1, 100) === 1) {
-                $this->alerts->evaluate();
+                $background(fn() => $this->alerts->evaluate());
             }
             if (random_int(1, 200) === 1) {
-                $this->retention->expire();
+                $background(fn() => $this->retention->expire());
+            }
+            // The daily digest rides along too; digest_log guards it to once a day.
+            if (random_int(1, 50) === 1) {
+                $background(fn() => $this->digest->maybe());
             }
             return $response;
         } catch (HttpError $e) {
@@ -186,6 +200,12 @@ final class Api
         $r->add('GET', '/admin/events', function (Request $q) use ($admin) {
             $admin($q);
             return new Response(200, ['items' => $this->portal->events((int)($q->query['limit'] ?? 20), isset($q->query['device']) ? (string)$q->query['device'] : null)]);
+        });
+        // The cross-device access timeline: every device's security events, newest
+        // first, flagged. Filters: device, src, type, hours, flagged, limit.
+        $r->add('GET', '/admin/timeline', function (Request $q) use ($admin) {
+            $admin($q);
+            return new Response(200, $this->portal->timeline($q->query));
         });
         $r->add('POST', '/admin/evaluate', function (Request $q) use ($write) {
             $write($q);
