@@ -20,10 +20,10 @@ The four initial Raspberry Pi roles are:
 
 | Device | Role | Primary services |
 |---|---|---|
-| Pi 01 | Hermes | Hermes Agent, Telegram integration |
-| Pi 02 | Docker runner | Docker Engine and future containers |
-| Pi 03 | Display | MagicMirror / Node.js |
-| Pi 04 | DNS | Pi-hole |
+| Pi 01 | Griffin | Griffin agent, Telegram integration |
+| Pi 02 | Behemoth | Docker Engine and future containers |
+| Pi 03 | Chimera | Display app / Node.js |
+| Pi 04 | Sphinx | Pi-hole |
 
 Each Pi runs a small outbound-only collector. The central server ingests authenticated reports over HTTPS, stores normalized data in MySQL, evaluates alert rules, and presents the data through the existing PHP/HTML/CSS/JavaScript website.
 
@@ -60,16 +60,16 @@ Each Pi runs a small outbound-only collector. The central server ingests authent
                     HOME NETWORK
   ┌──────────────────────────────────────────────────────────┐
   │                                                          │
-  │  Pi 01: Hermes       Pi 02: Docker runner                 │
+  │  Pi 01: Griffin      Pi 02: Behemoth runner                │
   │  ┌───────────────┐   ┌──────────────────────────────┐     │
-  │  │ Hermes        │   │ Docker Engine                │     │
+  │  │ Griffin       │   │ Docker Engine                │     │
   │  │ Host agent    │   │ Host agent + Docker collector│     │
   │  │ Trivy         │   │ Trivy + container inventory  │     │
   │  └───────┬───────┘   └──────────────┬───────────────┘     │
   │          │                         │                     │
-  │  Pi 03: MagicMirror    Pi 04: Pi-hole                      │
+  │  Pi 03: Chimera         Pi 04: Sphinx                      │
   │  ┌───────────────┐   ┌──────────────────────────────┐     │
-  │  │ MagicMirror   │   │ Pi-hole                      │     │
+  │  │ Chimera       │   │ Pi-hole                      │     │
   │  │ Host agent    │   │ Host agent + API collector   │     │
   │  │ App checks    │   │ DNS health and query metrics │     │
   │  │ Trivy         │   │ Trivy                        │     │
@@ -133,10 +133,10 @@ Initial records:
 
 | Device ID (example) | Display name | Role |
 |---|---|---|
-| `pi-hermes-01` | Hermes Pi | AI/control |
-| `pi-docker-01` | Docker runner | Workloads |
-| `pi-mirror-01` | MagicMirror Pi | Display |
-| `pi-dns-01` | Pi-hole Pi | DNS |
+| `griffin-01` | Griffin | AI/control |
+| `behemoth-01` | Behemoth | Workloads |
+| `chimera-01` | Chimera | Display |
+| `sphinx-01` | Sphinx | DNS |
 
 Use generated IDs in production; examples above are labels only.
 
@@ -146,9 +146,9 @@ A service belongs to a device and has one or more checks.
 
 | Service | Checks |
 |---|---|
-| Hermes | systemd/process state; application health endpoint if available; Telegram integration status if safely observable |
+| Griffin | systemd/process state; application health endpoint if available; Telegram integration status if safely observable |
 | Docker Engine | daemon state; API availability locally; container inventory; container health/restarts |
-| MagicMirror | systemd/process state; HTTP response; Node.js version; recent application errors |
+| Chimera | systemd/process state; HTTP response; Node.js version; recent application errors |
 | Pi-hole | DNS query test; API health; blocking state; upstream resolution; service/process state |
 
 A service is not healthy merely because its process exists. Use functional checks where possible. For example, test DNS resolution through Pi-hole, not just whether `pihole-FTL` is running.
@@ -185,10 +185,10 @@ Suggested checks:
 |---|---:|---|
 | Host heartbeat | 60 sec | No report for 3 min |
 | SSH service | 60 sec | Local service check fails |
-| Hermes | 60 sec | Process/service or health check fails |
+| Griffin | 60 sec | Process/service or health check fails |
 | Docker daemon | 60 sec | Daemon unavailable |
 | Container health | 60 sec | Unhealthy or unexpected stopped state |
-| MagicMirror HTTP | 60 sec | Expected HTTP response absent |
+| Chimera HTTP | 60 sec | Expected HTTP response absent |
 | Pi-hole DNS | 60 sec | Known test lookup fails |
 | Pi-hole API | 2 min | API unavailable or invalid response |
 | Disk / RAM / temperature | 60 sec | Configurable threshold exceeded |
@@ -446,7 +446,7 @@ Do not create a general-purpose remote execution endpoint.
 ```json
 {
   "schema_version": 1,
-  "device_id": "pi-docker-01",
+  "device_id": "behemoth-01",
   "agent_version": "0.1.0",
   "observed_at": "2026-12-22T10:00:00Z",
   "boot_id": "example-boot-id",
@@ -733,8 +733,8 @@ Prioritize a working, trustworthy vertical slice over building every page first.
 - Confirm central hosting constraints: PHP version, MySQL version, cron availability, storage, outbound SMTP, TLS, document root.
 - Confirm router model and available syslog, DHCP, firewall, and VPN events.
 - Confirm Pi OS versions and architectures.
-- Confirm how Hermes is installed and what health signal it exposes.
-- Confirm MagicMirror service manager and HTTP endpoint.
+- Confirm how Griffin is installed and what health signal it exposes.
+- Confirm Chimera's service manager and HTTP endpoint.
 - Confirm Pi-hole version/API access.
 - Confirm Docker Engine version and container architecture.
 - Define retention and privacy policy.
@@ -775,7 +775,7 @@ Prioritize a working, trustworthy vertical slice over building every page first.
 - Device heartbeat.
 - Host metrics.
 - systemd/process checks.
-- Hermes, MagicMirror, Docker, and Pi-hole health checks.
+- Griffin, Chimera, Docker, and Pi-hole health checks.
 - Stale-device detection and recovery.
 - Local durable queue and retry.
 - Device and service pages.

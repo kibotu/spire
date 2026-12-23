@@ -4,11 +4,11 @@ declare(strict_types=1);
 namespace Spire;
 
 /**
- * Alert mail, the trail-app way (D:\repositories\trail\backend EmailService):
+ * Alert mail, the reference app's way (its EmailService):
  * PHP's mail() with a multipart/alternative body - text and HTML - no SMTP
  * client and no dependency; the host's sendmail path does the delivering.
  * The transport is a constructor argument so tests assert the message without
- * a mail server; the default is the trail's shape: mail(), bool, log on failure.
+ * a mail server; the default is the reference's shape: mail(), bool, log on failure.
  */
 final class Mailer
 {
@@ -47,7 +47,7 @@ final class Mailer
         return trim((string)$this->config->get('production.admin_email', ''));
     }
 
-    /** The trail's header set and multipart body: both parts, UTF-8, CRLF. */
+    /** The reference app's header set and multipart body: both parts, UTF-8, CRLF. */
     private function build(string $subject, string $text, string $html): array
     {
         $host = preg_replace('#^https?://#', '', trim((string)$this->config->get('app.base_url', '')));
@@ -73,7 +73,7 @@ final class Mailer
         return [$headers, $message];
     }
 
-    /** The default transport: PHP mail(), the trail app's shape — bool plus a log line. */
+    /** The default transport: PHP mail(), the reference app's shape — bool plus a log line. */
     private static function phpMail(): \Closure
     {
         return function (string $to, string $subject, array $headers, string $message): bool {

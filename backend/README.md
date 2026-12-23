@@ -83,7 +83,7 @@ future agent are where they come from.
 ## Alert mail
 
 Alerts mail the portal admin (`production.admin_email`) through PHP `mail()` — the
-trail-app way: `multipart/alternative` (text + HTML), no SMTP client, no dependency.
+reference-app way: `multipart/alternative` (text + HTML), no SMTP client, no dependency.
 Every open or recovery transition notifies once and records the outcome in
 `alert_deliveries` (`sent`, plus `failed`/`not_configured` when mail() refused or no
 recipient is configured); a failed open-alert delivery retries on later evaluations —

@@ -39,13 +39,13 @@ provision() {  # provision "$1" "$2-role"
        https://spire.example.com/api/v1/admin/devices
 }
 
-provision pi-hermes-01  ai-control
-provision pi-docker-01  workloads
-provision pi-mirror-01  display
-provision pi-dns-01     dns
+provision griffin-01  ai-control
+provision behemoth-01  workloads
+provision chimera-01   display
+provision sphinx-01    dns
 ```
 
-Each answer is `{"device_key":"pi-dns-01-a1b2","token":"<48 hex>"}` — **the token is shown
+Each answer is `{"device_key":"sphinx-01-a1b2","token":"<48 hex>"}` — **the token is shown
 once**. Write the pairs down (or straight into the vault below). `device_key` is the stable
 `device_id` the agents report as; it never changes, even if the hostname does.
 
@@ -75,10 +75,10 @@ spire-pi-setup/
 
 ```ini
 [homelab]
-pi-hermes-01   ansible_host=192.168.1.11
-pi-docker-01   ansible_host=192.168.1.12
-pi-mirror-01   ansible_host=192.168.1.13
-pi-dns-01      ansible_host=192.168.1.14
+griffin-01     ansible_host=10.0.0.11
+behemoth-01    ansible_host=10.0.0.12
+chimera-01     ansible_host=10.0.0.13
+sphinx-01      ansible_host=10.0.0.14
 
 [homelab:vars]
 ansible_user=pi
@@ -90,10 +90,10 @@ ansible_python_interpreter=/usr/bin/python3
 ```yaml
 spire_url: https://spire.example.com
 device_ids:
-  pi-hermes-01:  pi-hermes-01-a1b2     # the device_key from provisioning
-  pi-docker-01:  pi-docker-01-c3d4
-  pi-mirror-01:  pi-mirror-01-e5f6
-  pi-dns-01:     pi-dns-01-a7b8
+  griffin-01:   griffin-01-a1b2        # the device_key from provisioning
+  behemoth-01:  behemoth-01-c3d4
+  chimera-01:   chimera-01-e5f6
+  sphinx-01:    sphinx-01-a7b8
 trivy_version: 0.77.0                  # pin it; upgrade deliberately (0.69.0 does not exist - verified 2026-12-22)
 ```
 
@@ -105,10 +105,10 @@ ansible-vault create group_vars/homelab/vault.yml
 
 ```yaml
 device_tokens:
-  pi-hermes-01:  "<48 hex token>"
-  pi-docker-01:  "<48 hex token>"
-  pi-mirror-01:  "<48 hex token>"
-  pi-dns-01:     "<48 hex token>"
+  griffin-01:   "<48 hex token>"
+  behemoth-01:  "<48 hex token>"
+  chimera-01:   "<48 hex token>"
+  sphinx-01:    "<48 hex token>"
 ```
 
 The tokens never appear in command lines, logs or git. Run with `--ask-vault-pass` (or a
@@ -556,7 +556,7 @@ select(msg(.) != "")
   # sudo 1.9.x on trixie drops the "sudo:" prefix and the TTY field; the
   # classic format still matches for older distros. ansible's become
   # plumbing (BECOME-SUCCESS) is not a command someone chose to run - it
-  # buries the timeline in noise (navi: 621 of 1863 sudo records) - so the
+  # buries the timeline in noise (one box: 621 of 1863 sudo records) - so the
   # select() below drops it; adjust the marker if your automation wraps
   # commands differently.
   elif  ($m | test("^sudo: (?<user>\\S+) : TTY=\\S+ ; PWD=\\S+ ; USER=\\S+ ; COMMAND=.+$"))
@@ -786,11 +786,11 @@ Then in the Spire portal (signed in):
 - **Least privilege.** The bridge scripts need root only for journald access. The future
   agent will split privileged collection into narrow helpers (spec §11) — do not grant the
   agent the Docker socket "because one collector needs it".
-- **Hermes (pi-hermes-01)** is a high-value control plane (spec §6). The access log ships
+- **Griffin (griffin-01)** is a high-value control plane (spec §6). The access log ships
   on it like everywhere else — a read-only journald read adds no surface — but until its
   health/status interface is settled, no extra *service checks*. Its own Linux user gives
   the agent an identity on the timeline: its logins and gateway lifecycle arrive tagged
-  `user=hermes`, told apart from yours (spec §5.7 — attribution by account, not by a
+  `user=griffin`, told apart from yours (spec §5.7 — attribution by account, not by a
   special channel). Its development setup stays off-limits to this tooling.
 - **Rotation is three-layered.** journald rotates itself (`SystemMaxUse`, default 10% of
   the filesystem — and §5.1's persistent journal makes the history survive reboots); the

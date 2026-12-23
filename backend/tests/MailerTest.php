@@ -9,7 +9,7 @@ use Spire\{Config, Mailer};
 /**
  * The mail shape and the recipient rules — asserted without a mail server: the
  * transport is injectable, so the multipart body, the headers and the failure
- * paths are all testable (spec 10; trail-app way: PHP mail(), not SMTP).
+ * paths are all testable (spec 10; reference-app way: PHP mail(), not SMTP).
  */
 final class MailerTest extends TestCase
 {

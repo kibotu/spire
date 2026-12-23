@@ -175,9 +175,9 @@ Remote layout (the FTP user lands in the account root; the domain serves its `pu
 
    ```bash
    curl -X POST -H "X-API-Key: $SERVICE_KEY" -H 'Content-Type: application/json' \
-        -d '{"name":"pi-dns-01","role":"dns"}' \
+        -d '{"name":"sphinx-01","role":"dns"}' \
         https://spire.example.com/api/v1/admin/devices
-   # → {"device_key":"pi-dns-01-a1b2","token":"<48 hex chars>"}   shown once
+   # → {"device_key":"sphinx-01-a1b2","token":"<48 hex chars>"}   shown once
    ```
 
 2. On the device, report with that token (`X-Device-Token`). The full Ansible + Trivy +

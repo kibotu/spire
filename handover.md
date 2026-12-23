@@ -63,7 +63,7 @@ device socket.
   (`bin/send-digest.php`, or the piggyback — `digest_log` is the guard). The rules
   whose data has no collector yet (container health, new accounts, listening ports,
   router events) are deliberately absent: a rule over empty data would be a lie.
-- **Alert mail, the trail-app way**: PHP `mail()` with a multipart/alternative body —
+- **Alert mail, the reference-app way**: PHP `mail()` with a multipart/alternative body —
   no SMTP client, no dependency; the host's sendmail path delivers. Every open or
   recovery transition mails the admin account (`production.admin_email`) once and
   records the outcome in `alert_deliveries`; a failed delivery retries on later

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The examples, docs and demo page carry a fictional fleet now (device names,
+  usernames, hosts, paths): nothing in the working tree points at a real
+  setup. Git history still carries the old strings — rewriting it is a
+  separate, deliberate decision.
+
 ## [1.0.0] - 2026-12-23
 
 ### Added
@@ -139,7 +146,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Alert mail**, the trail-app way: PHP `mail()` with a multipart/alternative
+- **Alert mail**, the reference-app way: PHP `mail()` with a multipart/alternative
   body (text + HTML) — no SMTP client, no dependency; the host's sendmail path
   delivers. Every open or recovery transition mails the admin account once and
   records the outcome in `alert_deliveries` — the record exists whether mail()

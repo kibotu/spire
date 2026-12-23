@@ -149,7 +149,7 @@ $lines = @(
     "mirror --reverse --delete --parallel=4 $(if ($dry) { '--dry-run' }) --exclude-glob .DS_Store --exclude-glob 'composer.*' --exclude-glob 'logs/*' build $remote"
 )
 if (-not $dry) {
-    # lftp uploads everything owner-only (750); kasserver's web-server layer runs as a
+    # lftp uploads everything owner-only (750); the hosting provider's web-server layer runs as a
     # different user than the FTP account, cannot read that, and answers every request
     # with "unable to read htaccess" (403). Open up public/ the way shared hosting
     # expects; PHP still reads secrets.yml as the FTP account, so it stays at 600.

@@ -87,15 +87,15 @@ are tracked at the bottom.
     connect + login + listing (rc=0), dry-run clean, scratch files cleaned up.
   - **Incident 5 (resolved 2026-12-22): every URL on the production domain returned 403**
     ("Server unable to read htaccess file"). The leading suspect was file modes — lftp
-    uploads everything 750 — but a live `chmod -R 755` probe changed nothing (kasserver
-    appears to ignore remote chmod), and the site came up healthy on its own (domain was
+    uploads everything 750 — but a live `chmod -R 755` probe changed nothing (the hosting
+    provider appears to ignore remote chmod), and the site came up healthy on its own (domain was
     freshly created; most likely propagation finished, or a re-run server-side). Live
     state confirmed: `/api/v1/health` 200 (`v0.1.0`, production), portal root 302 to
     sign-in, login page 200, admin hash set. The web layer runs as the account user, so
     owner-only files are readable; the deploy scripts keep the `chmod -R 755 public/`
-    lines anyway (no-op on kasserver, correct on hosts that honour chmod and run Apache
+    lines anyway (no-op on that host, correct on hosts that honour chmod and run Apache
     as a different user). Two probe lessons: never `ls` a remote path that may not exist
-    (this lftp/kasserver pair hangs on it — two probes died that way), and
+    (this lftp/host pair hangs on it — two probes died that way), and
     `net:connect-timeout` is not a valid setting in this lftp build.
   - **Incident 6 (fixed): the first migrate on the fresh remote database 500'd.** The
     migrate route audited *before* running migrations, but `audit_log` is created by
@@ -274,13 +274,13 @@ are tracked at the bottom.
     (brute force succeeded outranks new source, as designed). The eye device was
     purged afterwards.
 
-- [x] **14. Email delivery via PHP mail(), the trail-app way (owner request, 2026-12-23)** —
-  owner: use the trail app's (`D:\repositories\trail\backend`) PHP mailing instead of SMTP.
-  Trail's `EmailService` shape, copied in spirit: `mail()` with a
+- [x] **14. Email delivery via PHP mail(), the reference-app way (owner request, 2026-12-23)** —
+  owner: use the reference app's PHP mailing (`mail()` + multipart) instead of SMTP.
+  Its `EmailService` shape, copied in spirit: `mail()` with a
   `multipart/alternative` body (text + HTML), MIME/From/Reply-To/X-Mailer headers,
   bool return, `error_log` on failure. No SMTP client, no dependency — the host's
   sendmail path delivers.
-  - `src/Mailer.php`: transport is a constructor argument (default = trail-shaped
+  - `src/Mailer.php`: transport is a constructor argument (default = reference-shaped
     `mail()` wrapper) so tests assert behavior without a mail server. Recipient is
     `production.admin_email` (the portal's one account); From/Reply-To derive from
     `app.base_url` — no new config keys.
@@ -388,7 +388,7 @@ are tracked at the bottom.
     device page's preview gains the Command column too.
   - **No device-side change needed**: the bridge's jq already captures the sudo
     command (`payload.command`) — verified against production payloads
-    (`user=kibotu as=root cmd=/usr/local/bin/homelab-heartbeat.sh`). The `e:/pis`
+    (`user=ranger as=root cmd=/usr/local/bin/keepalive.sh`). The device-side
     role is untouched. The honest limit: commands typed inside an interactive root
     shell (`sudo -i`, `su`) are not in sudo's own journal line — capturing those
     would need sudo I/O logs or auditd on the device, a deeper change.
@@ -406,9 +406,9 @@ are tracked at the bottom.
   - **The churn (`unknown_ssh_login`)**: the rule's open condition is a historical
     fact — "a success with no earlier sighting" — and stays true forever. After a
     recovery, the next evaluation re-derived the same first login and re-opened:
-    open → resolve → open at every evaluation, mailing each time. On navi that was
-    five alerts from 192.168.178.27 in two hours — the owner's own desktop (31
-    logins, all `kibotu`). Fix: a source is alerted on **once** (`hasAlerted`, any
+    open → resolve → open at every evaluation, mailing each time. On the edge
+    device that was five alerts from 10.0.0.27 in two hours — the owner's own
+    desktop (31 logins, all under one account). Fix: a source is alerted on **once** (`hasAlerted`, any
     status); a returning address is known, not news. A genuinely new source still
     alerts.
   - **The noise (vulnerability rules)**: an alert is an action item, and a finding
@@ -482,6 +482,22 @@ are tracked at the bottom.
     `bash -n` and ran byte-for-byte against the mirror under Git bash (three
     devices, the evaluator opened the expected alerts, the snapshot pages carry
     the rewritten links → demo + diag devices purged).
+
+- [x] **21. Anonymisation pass (owner request, 2026-12-23)** —
+  the demo page and the project must not point at the real setup: the fleet
+  examples, the demo seeder, and the incident notes carried real device keys,
+  usernames, LAN IPs, local paths, and the hosting provider's name. All
+  renamed to a consistent fictional fleet (Griffin / Behemoth / Chimera /
+  Sphinx; user `ranger`; `keepalive.sh`; 10.0.0.x hosts; "the reference app";
+  "the hosting provider"; the device-side role instead of its local path).
+  Verified: a repo-wide grep for the old tokens comes back clean (the vendored
+  d3 and .gitignore's dbnavigator.xml are false positives); the seeder re-ran
+  byte-for-byte against the mirror and the captured pages carry only
+  fictional names (purged after).
+  - Limits, stated honestly: git **history** still carries the old strings
+    (a rewrite is filter-repo + force-push — a separate decision); the repo's
+    own name and the Pages URL carry the account handle; the LICENSE names
+    the copyright holder, as licenses do.
 
 ## Known leftovers (deliberate, not bugs)
 
