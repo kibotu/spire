@@ -10,7 +10,7 @@ namespace Spire;
  */
 final class Api
 {
-    public const VERSION = '0.7.0';
+    public const VERSION = '0.8.0';
     public const BASE = '/api/v1';
 
     public readonly Router $router;

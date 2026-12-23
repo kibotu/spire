@@ -44,7 +44,8 @@ registry, and a minimal portal — the first two phases of the spec's roadmap.
   by-type charts drawn by a vendored, pinned d3 (no CDN — the CSP is
   `default-src 'self'`). A quiet hour is labelled as possibly-a-gap, never silently
   quiet.
-- **Portal**: signed-in overview (device state, active alerts, open findings, recent events),
+- **Portal**: signed-in overview (device state, active alerts, open findings — with
+  fixable and resolved counts — recent events),
   per-device detail pages (the access timeline leads, then heartbeats with clock-drift flag,
   services, metrics, containers, findings, alert history), dark/light UI, **version in the
   footer of every page**,

@@ -339,6 +339,37 @@ are tracked at the bottom.
     `bin/send-digest.php` ran once and the second invocation on the same day said
     "already ran" — the guard works across processes. Purged afterwards.
 
+- [x] **16. Finding stats: fixable + resolved, landing page and per device (owner request, 2026-12-23)** —
+  the owner asked how many of the 14,865 open findings are fixable (same for the 29
+  critical), a resolved statistic per device and on the landing page, and proof that
+  the open count decreases when findings resolve.
+  - `Portal::summary()` gains `open_findings_fixable`, `critical_findings_fixable`
+    and `resolved_findings`; the overview cards carry the fixable counts as sub-lines
+    (their own `[data-live]` elements — the 30 s poll keeps them fresh too) plus a new
+    **resolved findings** card. The device page's scan digest gains the resolved count
+    (both the findings and the no-findings branch).
+  - "Fixable" = the scanner reported a `fixed_version` — the same line the device page
+    and `report.md` already work from; never invented (spec 5.4).
+  - "Resolved" = a finding with **no open sighting left**. Findings rows accumulate one
+    per scan and every successful scan replaces the previous ones, so a raw resolved-row
+    count credits findings that reappeared under a newer scan — production carries
+    124,403 such rows today. The new test caught exactly that on its first run (raw 3
+    vs true 1); the grouped count is the honest one, per device too.
+  - The decrease guarantee: findings still resolve **only** through a successful
+    comparable scan (spec §5.4, unchanged — and verified live: every open finding
+    carries the newest scan's timestamp). The new test pins that the open count drops
+    and the resolved count rises when a scan stops reporting a finding.
+  - Production numbers, pulled through the read-only API: 14,865 open (mix
+    29 CRITICAL / 854 HIGH / 5,124 MEDIUM / 2,794 LOW / 6,064 UNKNOWN), **0 fixable
+    in both the open and the critical count** — Trivy reports no fixed version for any
+    of them. The bridge's `.FixedVersion` mapping is correct (checked against the real
+    JSON schema; every other field arrives), so this is "no fix published yet", mostly
+    December-2026 CVEs on a deb13 image — not a dropped field.
+  - Version 0.8.0.
+  - verify: `.\test.ps1` green — 129 tests, 633 assertions (2 new), 27 smoke checks;
+    rendered against the local mirror end to end (provision → two scans, one resolving →
+    cards and digest show the new numbers → purged).
+
 ## Known leftovers (deliberate, not bugs)
 
 - `secrets.yml` still carries `production.api_key`, `nickname_salt`, `entry_hash_salt` and a

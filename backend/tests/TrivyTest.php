@@ -345,6 +345,56 @@ final class TrivyTest extends ApiTestCase
         $this->assertArrayNotHasKey('vulnerability_id', $critical, 'a grouped row has no single-ID field');
     }
 
+    /**
+     * The overview counts must follow reality: a finding that resolves leaves the
+     * open count and lands in the resolved one. Fixable = the scanner reported a
+     * fixed version; a finding without one can never be counted as fixable.
+     */
+    public function testSummaryCountsFollowResolutions(): void
+    {
+        [$status, $body] = $this->call('GET', '/admin/summary', null, $this->service());
+        $this->assertSame(200, $status);
+        $this->assertSame(0, $body['open_findings']);
+        $this->assertSame(0, $body['open_findings_fixable']);
+        $this->assertSame(0, $body['critical_findings_fixable']);
+        $this->assertSame(0, $body['resolved_findings']);
+
+        $device = $this->provision('Docker Runner');
+        $critical = ['vulnerability_id' => 'CVE-2026-0002', 'package' => 'curl', 'installed_version' => '8.0.0', 'fixed_version' => '8.1.0', 'severity' => 'CRITICAL'];
+        $unfixed = ['vulnerability_id' => 'CVE-2026-0003', 'package' => 'bash', 'installed_version' => '5.0', 'severity' => 'LOW'];
+        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-001', 'ok', [$this->finding(), $critical, $unfixed]), $this->deviceToken($device));
+        $this->assertSame(200, $status);
+
+        [$status, $body] = $this->call('GET', '/admin/summary', null, $this->service());
+        $this->assertSame(3, $body['open_findings']);
+        $this->assertSame(2, $body['open_findings_fixable'], 'openssl and curl report a fixed version; bash does not');
+        $this->assertSame(1, $body['critical_findings']);
+        $this->assertSame(1, $body['critical_findings_fixable']);
+        $this->assertSame(0, $body['resolved_findings']);
+
+        // scan-002 stops reporting the HIGH finding: it resolves, the open count decreases.
+        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-002', 'ok', [$critical, $unfixed]), $this->deviceToken($device));
+        $this->assertSame(200, $status);
+
+        [$status, $body] = $this->call('GET', '/admin/summary', null, $this->service());
+        $this->assertSame(2, $body['open_findings'], 'the resolved finding leaves the open count');
+        $this->assertSame(1, $body['open_findings_fixable']);
+        $this->assertSame(1, $body['critical_findings']);
+        $this->assertSame(1, $body['critical_findings_fixable']);
+        $this->assertSame(1, $body['resolved_findings']);
+    }
+
+    public function testDevicePayloadCarriesTheResolvedCount(): void
+    {
+        $device = $this->provision('Docker Runner');
+        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-001', 'ok', [$this->finding()]), $this->deviceToken($device));
+        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-002', 'ok', []), $this->deviceToken($device));
+        [$status, $body] = $this->call('GET', '/admin/devices/' . $device['device_key'], null, $this->service());
+        $this->assertSame(200, $status);
+        $this->assertSame([], $body['open_findings']);
+        $this->assertSame(1, $body['resolved_findings']);
+    }
+
     public function testReportDownloadsAgentReadyMarkdown(): void
     {
         $device = $this->provision('Docker Runner');

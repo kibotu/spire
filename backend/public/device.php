@@ -81,13 +81,13 @@ if ($device['last_scan'] !== null) {
     $findings = $device['open_findings'];
     if ($findings === []) {
         $body .= '<h2>Latest scan <small class="muted">' . e($device['last_scan']['scanner_version']) . ' / db ' . e($device['last_scan']['db_version']) . ' · ' . e($device['last_scan']['status']) . '</small></h2>'
-            . '<p class="muted">No open findings on this target.</p>';
+            . '<p class="muted">No open findings on this target · <b>' . e($device['resolved_findings']) . '</b> resolved</p>';
     } else {
         $packages = count(array_unique(array_column($findings, 'package_name')));
         $cves = array_sum(array_map('count', array_column($findings, 'vulnerabilities')));
         $fixable = count(array_unique(array_column(array_filter($findings, fn(array $f): bool => $f['fixed_version'] !== ''), 'package_name')));
         $body .= '<h2>Latest scan <small class="muted">' . e($device['last_scan']['scanner_version']) . ' / db ' . e($device['last_scan']['db_version']) . ' · ' . e($device['last_scan']['status']) . ' · one row per package</small></h2>'
-            . '<p class="digest"><b>' . e($packages) . '</b> packages · <b>' . e($cves) . '</b> open CVEs · <b>' . e($fixable) . '</b> fixable</p>'
+            . '<p class="digest"><b>' . e($packages) . '</b> packages · <b>' . e($cves) . '</b> open CVEs · <b>' . e($fixable) . '</b> fixable · <b>' . e($device['resolved_findings']) . '</b> resolved</p>'
             // Search, severity chips and the hide-no-fix toggle all act on the data-*
             // attributes below; findings.js does the DOM work. No JS: the full table.
             . '<div class="findings-toolbar">'

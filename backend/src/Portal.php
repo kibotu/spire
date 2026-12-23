@@ -19,6 +19,29 @@ final class Portal
                 SUM(last_seen_at IS NOT NULL AND last_seen_at <= DATE_SUB(NOW(), INTERVAL ' . self::STALE_AFTER . ' SECOND)) stale
              FROM {p}devices WHERE enabled = 1'
         ) ?? ['total' => 0, 'online' => 0, 'stale' => 0];
+        // One pass over the findings table: open, critical, fixable (the scanner
+        // reported a fixed version — the upgrade exists). SUM() on an empty table
+        // yields NULL; the (int) cast makes that a clean 0.
+        $findings = $this->db->one(
+            "SELECT SUM(status = 'open') AS open_findings,
+                    SUM(status = 'open' AND severity = 'CRITICAL') AS critical_findings,
+                    SUM(status = 'open' AND fixed_version <> '') AS open_findings_fixable,
+                    SUM(status = 'open' AND severity = 'CRITICAL' AND fixed_version <> '') AS critical_findings_fixable
+             FROM {p}trivy_findings"
+        );
+        // Resolved = a finding with no open sighting left. Rows accumulate one per
+        // scan, and a finding that reappears under a newer scan is open again — a
+        // raw status count would credit those replaced rows as resolved.
+        // shortcut: scans the findings table; retention (365 days of resolved rows)
+        // bounds it. Add a (device_id, target, vulnerability_id, package_name, status)
+        // index once the findings history outgrows that.
+        $resolved = (int)$this->db->one(
+            'SELECT COUNT(*) n FROM (
+                 SELECT 1 FROM {p}trivy_findings
+                 GROUP BY device_id, target, vulnerability_id, package_name
+                 HAVING SUM(status = \'open\') = 0
+             ) gone'
+        )['n'];
         return [
             'version' => Api::VERSION,
             'generated_at' => gmdate('Y-m-d H:i:s'),
@@ -28,8 +51,11 @@ final class Portal
                 'stale' => (int)$counts['stale'],
             ],
             'open_alerts' => (int)$this->db->one("SELECT COUNT(*) n FROM {p}alerts WHERE status = 'open'")['n'],
-            'open_findings' => (int)$this->db->one("SELECT COUNT(*) n FROM {p}trivy_findings WHERE status = 'open'")['n'],
-            'critical_findings' => (int)$this->db->one("SELECT COUNT(*) n FROM {p}trivy_findings WHERE status = 'open' AND severity = 'CRITICAL'")['n'],
+            'open_findings' => (int)$findings['open_findings'],
+            'open_findings_fixable' => (int)$findings['open_findings_fixable'],
+            'critical_findings' => (int)$findings['critical_findings'],
+            'critical_findings_fixable' => (int)$findings['critical_findings_fixable'],
+            'resolved_findings' => $resolved,
             'items' => $this->devices(),
             'alerts' => $this->openAlerts(),
             'events' => $this->events(15),
@@ -537,6 +563,18 @@ final class Portal
                  ORDER BY FIELD(severity, 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'), package_name LIMIT 100",
                 [$id],
             )),
+            // Same semantics as summary(): resolved means no open sighting left
+            // (rows accumulate one per scan; a raw status count would credit
+            // replaced rows of findings that reappeared).
+            'resolved_findings' => (int)$this->db->one(
+                "SELECT COUNT(*) n FROM (
+                     SELECT 1 FROM {p}trivy_findings
+                     WHERE device_id = ?
+                     GROUP BY target, vulnerability_id, package_name
+                     HAVING SUM(status = 'open') = 0
+                 ) gone",
+                [$id],
+            )['n'],
             // The access timeline reads a deeper window than the overview's glance:
             // a brute force pattern needs the failure and the success in one view.
             'events' => $this->events(100, $deviceKey),

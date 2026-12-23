@@ -20,8 +20,13 @@ $body = '<section class="cards">'
     . '<div class="card" data-live="devices-online"><b>' . e($summary['devices']['online']) . '</b><span>devices online</span></div>'
     . '<div class="card" data-live="devices-stale"><b>' . e($summary['devices']['stale']) . '</b><span>stale</span></div>'
     . '<div class="card" data-live="open-alerts"><b>' . e($summary['open_alerts']) . '</b><span>active alerts</span></div>'
-    . '<div class="card" data-live="open-findings"><b>' . e($summary['open_findings']) . '</b><span>open findings</span></div>'
-    . '<div class="card" data-live="critical-findings"><b>' . e($summary['critical_findings']) . '</b><span>critical findings</span></div>'
+    // The fixable sub-line is its own [data-live] element: the poll keeps it fresh
+    // too, not just the big number.
+    . '<div class="card" data-live="open-findings"><b>' . e($summary['open_findings']) . '</b><span>open findings</span>'
+    . '<span data-live="open-findings-fixable">' . e($summary['open_findings_fixable']) . ' fixable</span></div>'
+    . '<div class="card" data-live="critical-findings"><b>' . e($summary['critical_findings']) . '</b><span>critical findings</span>'
+    . '<span data-live="critical-findings-fixable">' . e($summary['critical_findings_fixable']) . ' fixable</span></div>'
+    . '<div class="card" data-live="resolved-findings"><b>' . e($summary['resolved_findings']) . '</b><span>resolved findings</span></div>'
     . '</section>';
 
 $body .= '<h2>Devices</h2><div class="table-wrap"><table>'

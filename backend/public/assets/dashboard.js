@@ -7,7 +7,10 @@ const KEYS = {
     'devices-stale': (d) => d.devices.stale,
     'open-alerts': (d) => d.open_alerts,
     'open-findings': (d) => d.open_findings,
+    'open-findings-fixable': (d) => d.open_findings_fixable + ' fixable',
     'critical-findings': (d) => d.critical_findings,
+    'critical-findings-fixable': (d) => d.critical_findings_fixable + ' fixable',
+    'resolved-findings': (d) => d.resolved_findings,
 };
 
 async function refresh() {
@@ -21,7 +24,11 @@ async function refresh() {
         const data = await res.json();
         for (const el of document.querySelectorAll('[data-live]')) {
             const read = KEYS[el.dataset.live];
-            if (read) el.querySelector('b').textContent = read(data);
+            if (read) {
+                // Sub-lines (fixable counts) carry their text directly; cards have a <b>.
+                const target = el.querySelector('b') ?? el;
+                target.textContent = read(data);
+            }
         }
     } catch {
         // Network hiccup: the next poll tries again.
