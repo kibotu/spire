@@ -1,0 +1,72 @@
+name: Demo page
+
+# A public, signed-in snapshot of the portal for anyone curious: boot the mirror,
+# seed demo data, sign in through dev-login.php (local env only — which this is),
+# capture the logged-in pages with their assets, publish to GitHub Pages.
+# Refreshed on every push to main.
+#
+# The snapshot is static, and honest about it: the client-side parts keep working
+# (findings.js search/sort, the d3 timeline charts read embedded data, not the
+# network); dashboard.js's live poll 404s quietly; there is no API to re-authenticate
+# against. Pages must have its source set to "GitHub Actions" for the deploy to land.
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', '.github/scripts/**', '.github/workflows/demo.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Throwaway secrets.yml (random CI-only values)
+        working-directory: backend
+        run: |
+          cp secrets.yml.sample secrets.yml
+          sed -i "s#api_key: \"\"#api_key: $(openssl rand -hex 24)#" secrets.yml
+          sed -i "s#service_key: \"\"#service_key: $(openssl rand -hex 24)#" secrets.yml
+          sed -i "s#encryption_key: base64:CHANGE-ME#encryption_key: base64:$(openssl rand -base64 32 | tr -d '\n')#" secrets.yml
+
+      - name: Boot the mirror
+        run: ./backend/run.sh
+
+      - name: Seed demo data
+        run: ./.github/scripts/seed-demo.sh
+
+      - name: Snapshot the signed-in portal
+        run: |
+          # Absolute site paths become file paths: the static host serves files,
+          # not routes.
+          SED='s#href="/assets/#href="assets/#g;s#src="/assets/#src="assets/#g;s#href="/"#href="index.html"#g;s#href="/timeline.php"#href="timeline.html"#g;s#action="/timeline.php"#action="timeline.html"#g;s#href="/device.php?d=[^"]*"#href="device.html"#g;s#href="/timeline.php?d=[^"]*"#href="timeline.html"#g'
+          JAR=$(mktemp)
+          # dev-login.php signs in without a password — the mirror is a local env,
+          # the only env it answers in.
+          curl -sf -o /dev/null -c "$JAR" http://localhost:18081/dev-login.php
+          mkdir -p _site/assets
+          cp backend/public/assets/* _site/assets/
+          curl -sf -b "$JAR" http://localhost:18081/ | sed -e "$SED" > _site/index.html
+          curl -sf -b "$JAR" "http://localhost:18081/device.php?d=$DEMO_KEY" | sed -e "$SED" > _site/device.html
+          curl -sf -b "$JAR" "http://localhost:18081/timeline.php?d=$DEMO_KEY" | sed -e "$SED" > _site/timeline.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

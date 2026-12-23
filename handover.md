@@ -1,6 +1,6 @@
 # Spire — handover
 
-**State: 2026-12-23 · v0.11.0 · suite green (135 tests, 675 assertions + 27 smoke checks).**
+**State: 2026-12-23 · v1.0.0 · suite green (135 tests, 675 assertions + 27 smoke checks).**
 
 Read in this order: [spec/spec.md](spec/spec.md) — the design; [README.md](README.md) —
 the product; [progress.md](progress.md) — the build history, incidents included; this
@@ -109,6 +109,11 @@ cd backend
 ./deploy.sh --dry-run           # show what would be uploaded, change nothing
 ```
 
+GitHub Actions runs the same story: `ci.yml` is this `test.sh` on the runner
+(throwaway secrets from the sample, the mirror built from the repo), and
+`demo.yml` publishes a signed-in snapshot of the portal to GitHub Pages, seeded
+with demo data by `.github/scripts/seed-demo.sh`.
+
 Before the first deploy, set the admin password in `backend/secrets.yml`:
 
 ```bash
@@ -134,6 +139,7 @@ progress.md               build history and incidents - the "why" behind decisio
 handover.md               this file
 docs/pi-integration.md    device-side guide: Ansible bridge, Trivy, access log
 docs/onboard-a-device.ipynb  runnable tutorial: hook up any Linux device
+.github/                    CI + demo workflows, the demo seeder
 backend/
   src/                    Config, Db, Migrator, Request/Response/Router, Sessions,
                           Cookies, LoginGuard, Devices, Ingestion, Alerts, Mailer,

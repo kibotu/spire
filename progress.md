@@ -456,6 +456,33 @@ are tracked at the bottom.
     brute-force events, a fixable CRITICAL, a failing docker check — header badge,
     section order, digest and service order all confirmed → purged).
 
+- [x] **20. CI, demo page, and 1.0.0 (owner request, 2026-12-23)** —
+  - **CI** (`.github/workflows/ci.yml`): the owner's own test command on the
+    runner — a throwaway `secrets.yml` from the sample (random keys, never real
+    ones), the mirror built from the repo, then `./test.sh`: the full PHPUnit
+    suite inside the PHP 8.5 container + the HTTP smoke through Apache. The
+    "concrete backend" the tests need is the mirror itself, ephemeral per run.
+  - **Demo page** (`.github/workflows/demo.yml` + `.github/scripts/seed-demo.sh`):
+    boot the mirror, seed three devices shaped like a real fleet (healthy / the
+    full story — a fixable CRITICAL, a no-fix HIGH, a resolved MEDIUM, a brute
+    force, a failing service / registered-never-seen), run the evaluator so the
+    alerts are real, sign in through `dev-login.php`, capture the signed-in
+    pages with their assets, rewrite the site's absolute paths to file paths,
+    and deploy to GitHub Pages. Refreshed on every push to main. The snapshot
+    keeps the client-side parts working (findings search/sort, the d3 charts);
+    dashboard.js's poll 404s quietly. Pages source must be "GitHub Actions".
+  - **The scripts' executable bit**: `run.sh`/`test.sh`/`deploy.sh` were
+    committed 100644; the runner (and any Linux dev) invokes them directly.
+    Now 100755.
+  - **1.0.0**: the first stable tag. The changelog is backfilled 0.1.0 → 1.0.0
+    from progress.md and the commit contents (0.3.0–0.7.0 rode one commit; each
+    entry is that milestone, not a per-commit diff).
+  - verify: `.\test.ps1` green — 135 tests, 675 assertions, 27 smoke checks;
+    both workflows parse (symfony/yaml in the mirror); the seeder passes
+    `bash -n` and ran byte-for-byte against the mirror under Git bash (three
+    devices, the evaluator opened the expected alerts, the snapshot pages carry
+    the rewritten links → demo + diag devices purged).
+
 ## Known leftovers (deliberate, not bugs)
 
 - `secrets.yml` still carries `production.api_key`, `nickname_salt`, `entry_hash_salt` and a

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+
+### Added
+
+- **CI**: a GitHub Action runs the full test story on every push to main — the
+  mirror (Apache + PHP 8.5 + MariaDB) built from the repo, then the same PHPUnit
+  suite and HTTP smoke checks `./test.sh` runs locally. Throwaway secrets only;
+  no real credential ever touches CI.
+- **Demo page**: a GitHub Action publishes a signed-in snapshot of the portal to
+  GitHub Pages — the mirror seeded with demo data, captured through
+  `dev-login.php`: the overview, a device carrying the full story (open findings,
+  a brute force, a failing service) and its access timeline. Refreshed on every
+  push to main. The static snapshot keeps the client-side parts working
+  (findings search and sorting, the d3 timeline charts); the API behind it does
+  not exist.
+- The project carries a license: Apache-2.0 (`LICENSE`).
+
+### Fixed
+
+- `run.sh`, `test.sh` and `deploy.sh` carried no executable bit in git; the CI
+  runner — and any Linux checkout — invokes them directly. 100755 now.
+
 ## [0.11.0] - 2026-12-23
 
 ### Added

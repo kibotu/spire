@@ -1,0 +1,39 @@
+name: CI
+
+# The developer's own test command, on the runner: the mirror (Apache + PHP 8.5 +
+# MariaDB) built from the repo, then the same PHPUnit suite and HTTP smoke checks
+# ./test.sh runs locally. The "concrete backend" the tests need is the mirror
+# itself — ephemeral, one per run. Throwaway secrets: no real credential touches CI.
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', '.github/workflows/ci.yml']
+  pull_request:
+    paths: ['backend/**', '.github/workflows/ci.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Throwaway secrets.yml (random CI-only values)
+        working-directory: backend
+        run: |
+          cp secrets.yml.sample secrets.yml
+          sed -i "s#api_key: \"\"#api_key: $(openssl rand -hex 24)#" secrets.yml
+          sed -i "s#service_key: \"\"#service_key: $(openssl rand -hex 24)#" secrets.yml
+          sed -i "s#encryption_key: base64:CHANGE-ME#encryption_key: base64:$(openssl rand -base64 32 | tr -d '\n')#" secrets.yml
+
+      - name: Tests — full mirror, PHPUnit + HTTP smoke (the same ./test.sh as locally)
+        run: ./backend/test.sh
