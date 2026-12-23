@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-23
+
 ### Changed
 
 - The examples, docs and demo page carry a fictional fleet now (device names,
   usernames, hosts, paths): nothing in the working tree points at a real
   setup. Git history still carries the old strings — rewriting it is a
-  separate, deliberate decision.
+  separate, deliberate decision (owner decision 2026-12-23: history stays).
 
 ## [1.0.0] - 2026-12-23
 

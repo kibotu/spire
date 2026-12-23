@@ -498,6 +498,8 @@ are tracked at the bottom.
     (a rewrite is filter-repo + force-push — a separate decision); the repo's
     own name and the Pages URL carry the account handle; the LICENSE names
     the copyright holder, as licenses do.
+  - Version 1.0.1 — the owner's call on 2026-12-23: history stays as pushed,
+    the pass ships as a release.
 
 ## Known leftovers (deliberate, not bugs)
 

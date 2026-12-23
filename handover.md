@@ -1,6 +1,6 @@
 # Spire — handover
 
-**State: 2026-12-23 · v1.0.0 · suite green (135 tests, 675 assertions + 27 smoke checks).**
+**State: 2026-12-23 · v1.0.1 · suite green (135 tests, 675 assertions + 27 smoke checks).**
 
 Read in this order: [spec/spec.md](spec/spec.md) — the design; [README.md](README.md) —
 the product; [progress.md](progress.md) — the build history, incidents included; this
