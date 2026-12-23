@@ -62,6 +62,11 @@ if (-not (Test-Path vendor)) {
     docker run --rm -v "$($PWD.Path):/app" -w /app composer:2 install --no-interaction | Out-Null
     if ($LASTEXITCODE -ne 0) { die 'composer install failed' }
 }
+# composer.json edited since the lock was written: refresh the hash so build/ installs warning-free
+if ((Get-Item composer.json).LastWriteTime -gt (Get-Item composer.lock).LastWriteTime) {
+    docker run --rm -v "$($PWD.Path):/app" -w /app composer:2 update --lock --no-interaction | Out-Null
+    if ($LASTEXITCODE -ne 0) { die 'lock refresh failed (composer update --lock)' }
+}
 docker compose up -d --wait | Out-Null
 if ($LASTEXITCODE -ne 0) { die 'the docker mirror did not start (is Docker Desktop running?)' }
 $serviceKey = secret production.service_key

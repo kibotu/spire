@@ -1,5 +1,5 @@
 {
-    "name": "kibotu/spire-backend",
+    "name": "spire/backend",
     "description": "Spire homelab observability backend: device ingestion API, alert evaluator and portal",
     "type": "project",
     "require": {

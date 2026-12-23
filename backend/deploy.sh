@@ -35,6 +35,8 @@ SERVICE_KEY=$(secret production.service_key)
 [[ "$(secret app.environment)" != "local" ]] || die "app.environment is 'local' — dev-login.php would be a passwordless admin on the live server"
 [[ -n "$(secret app.encryption_key)" ]] || die "app.encryption_key is empty — the CSRF key must be a secret. Generate one: php -r \"echo 'base64:' . base64_encode(random_bytes(32));\""
 [[ -d vendor ]] || composer install --no-interaction --quiet
+# composer.json edited since the lock was written: refresh the hash so build/ installs warning-free
+if [[ composer.json -nt composer.lock ]]; then composer update --lock --no-interaction --quiet; fi
 
 BASE_URL=$(secret app.base_url); BASE_URL=${BASE_URL%/}
 DOMAIN=${BASE_URL#*://}; DOMAIN=${DOMAIN%%/*}
