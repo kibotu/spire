@@ -35,5 +35,24 @@ jobs:
           sed -i "s#service_key: \"\"#service_key: $(openssl rand -hex 24)#" secrets.yml
           sed -i "s#encryption_key: base64:CHANGE-ME#encryption_key: base64:$(openssl rand -base64 32 | tr -d '\n')#" secrets.yml
 
+      # The environment, printed up front: a failure is never opaque. (Run #3
+      # died with exit 255 and nothing between "healthy" and the error — the
+      # next run must say what the runner actually has.)
+      - name: Environment
+        run: |
+          php -v || echo 'no php on the runner (composer below will say so)'
+          composer -v || echo 'no composer on the runner'
+          docker --version
+          docker compose version
+          cd backend
+          docker compose config --quiet && echo 'compose config valid'
+          grep -nE 'api_key:|service_key:|encryption_key:' secrets.yml | cut -c1-100
+
+      # run.sh installs these silently; visible here so a dependency failure
+      # shows its own output instead of an exit code with no context.
+      - name: PHP dependencies
+        working-directory: backend
+        run: composer install --no-interaction
+
       - name: Tests — full mirror, PHPUnit + HTTP smoke (the same ./test.sh as locally)
         run: ./backend/test.sh
