@@ -370,6 +370,36 @@ are tracked at the bottom.
     rendered against the local mirror end to end (provision → two scans, one resolving →
     cards and digest show the new numbers → purged).
 
+- [x] **17. Fixable-first portal + digestible access timeline (owner request, 2026-12-23)** —
+  the owner wants to focus on what they can change, hide what they cannot fix yet,
+  and get the access log at a glance while every sudo command stays visible.
+  - **Overview** gains **What you can fix**: open findings whose scanner-reported
+    `fixed_version` exists — severity, device, package, installed → fixed, advisory —
+    most severe first. Findings without a fix hide behind a `<details>` toggle
+    (top 100 shown, the count exact). The findings API gains the mirror filter
+    `nofix=1` (`fixed_version = ''`); both filters set is an empty answer, never
+    a contradiction.
+  - **Access timeline** (`/timeline.php`): a one-line **gist** (counts by event
+    kind, same window as the charts); a **Command** column — every `sudo.command`
+    shows what was run, in full, in the cell's tooltip; back-to-back failed logins
+    from one source+user **collapse into one run row** (×N badge, range in the
+    tooltip). Collapsing is a reading aid only (`Portal::collapseRuns`, mechanical
+    adjacency, failed-auth only): the API and the database keep every event. The
+    device page's preview gains the Command column too.
+  - **No device-side change needed**: the bridge's jq already captures the sudo
+    command (`payload.command`) — verified against production payloads
+    (`user=kibotu as=root cmd=/usr/local/bin/homelab-heartbeat.sh`). The `e:/pis`
+    role is untouched. The honest limit: commands typed inside an interactive root
+    shell (`sudo -i`, `su`) are not in sudo's own journal line — capturing those
+    would need sudo I/O logs or auditd on the device, a deeper change.
+  - Version 0.9.0.
+  - verify: `.\test.ps1` green — 131 tests, 645 assertions (+2 tests), 27 smoke
+    checks; rendered against the local mirror end to end (4 findings, 6 access
+    events incl. a 3-failure run and a sudo command — every page shows the new
+    shape → purged). Two real bugs caught on the way: a copy-semantics slip in
+    collapseRuns (the new test caught it: the run row never grew) and a 7-char
+    event_id in the check script the server's 8-char minimum refused (correctly).
+
 ## Known leftovers (deliberate, not bugs)
 
 - `secrets.yml` still carries `production.api_key`, `nickname_salt`, `entry_hash_salt` and a

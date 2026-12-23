@@ -301,6 +301,19 @@ final class TrivyTest extends ApiTestCase
         $this->assertSame(200, $status);
         $this->assertSame(['CVE-2026-0002'], array_column($body['items'], 'vulnerability_id'), 'only the finding with a fixed version');
 
+        // The mirror image: only the finding without a fixed version.
+        [$status, $body] = $this->call('GET', '/admin/trivy/findings', null, $this->service(), ['nofix' => '1']);
+        $this->assertSame(200, $status);
+        $this->assertSame(['CVE-2026-0003'], array_column($body['items'], 'vulnerability_id'));
+
+        // Both set contradicts itself: an empty answer, never a lie.
+        [$status, $body] = $this->call('GET', '/admin/trivy/findings', null, $this->service(), ['fixable' => '1', 'nofix' => '1']);
+        $this->assertSame(200, $status);
+        $this->assertSame([], $body['items']);
+
+        [$status] = $this->call('GET', '/admin/trivy/findings', null, $this->service(), ['nofix' => 'yes']);
+        $this->assertSame(422, $status);
+
         [$status, $body] = $this->call('GET', '/admin/trivy/findings', null, $this->service(), ['severity' => 'HIGH']);
         $this->assertSame([], $body['items'], 'the HIGH finding resolved in scan-002');
 

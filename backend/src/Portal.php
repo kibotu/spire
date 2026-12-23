@@ -62,6 +62,41 @@ final class Portal
         ];
     }
 
+    /**
+     * Collapse adjacent runs of failed SSH logins — same type, user and source,
+     * back to back — into the newest row of the run, carrying run_count and
+     * run_from. A brute force is one story, not twenty rows: this is the page's
+     * reading aid, mechanical and reversible at the source (the API and the
+     * database keep every event). Everything else stays per row — the evidence
+     * table stays exhaustive.
+     * @param list<array<string,mixed>> $rows newest first, as timeline() returns them
+     * @return list<array<string,mixed>>
+     */
+    public static function collapseRuns(array $rows): array
+    {
+        $out = [];
+        foreach ($rows as $row) {
+            $payload = json_decode((string)$row['payload'], true);
+            $payload = is_array($payload) ? $payload : [];
+            if ((string)$row['event_type'] !== 'ssh.login_failed') {
+                $out[] = $row;
+                continue;
+            }
+            $key = (string)$row['event_type'] . '|' . (string)($payload['user'] ?? '') . '|' . (string)($payload['src_ip'] ?? '');
+            $idx = count($out) - 1;
+            // In place, not a copy: $out[$idx] IS the row the page will render.
+            if ($idx >= 0 && (string)($out[$idx]['run_key'] ?? '') === $key) {
+                $out[$idx]['run_count'] = (int)($out[$idx]['run_count'] ?? 1) + 1;
+                $out[$idx]['run_from'] = (string)$row['observed_at']; // older: the run's start
+                continue; // absorbed: the newest member of the run carries the row
+            }
+            $row['run_key'] = $key;
+            $row['run_count'] = 1;
+            $out[] = $row;
+        }
+        return $out;
+    }
+
     /** @return list<array<string,mixed>> devices with their live state; removed devices are excluded */
     public function devices(): array
     {
@@ -497,6 +532,17 @@ final class Portal
         if ($fixable !== '') {
             $where[] = "f.fixed_version <> ''";
             $label[] = 'fixable';
+        }
+
+        // The mirror image of fixable: findings the scanner reported no fix for.
+        // Both set is an empty answer, never a contradiction.
+        $nofix = strtolower((string)($query['nofix'] ?? ''));
+        if ($nofix !== '' && !in_array($nofix, ['1', 'true'], true)) {
+            throw new HttpError(422, 'validation_failed', '"nofix" must be 1 or true.');
+        }
+        if ($nofix !== '') {
+            $where[] = "f.fixed_version = ''";
+            $label[] = 'no known fix';
         }
 
         $deviceKey = trim((string)($query['device'] ?? ''));

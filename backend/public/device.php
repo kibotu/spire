@@ -53,13 +53,20 @@ $body .= '<h2>Access timeline <small class="muted">' . count($timeline) . ' even
 if ($timeline === []) {
     $body .= '<p class="muted">No access events reported yet.</p>';
 } else {
-    $body .= '<div class="table-wrap"><table><thead><tr><th>When</th><th>User</th><th>Source</th><th>Event</th><th>Severity</th><th>Flag</th></tr></thead><tbody>';
+    $body .= '<div class="table-wrap"><table><thead><tr><th>When</th><th>User</th><th>Source</th><th>Event</th><th>Command</th><th>Severity</th><th>Flag</th></tr></thead><tbody>';
     foreach ($timeline as $ev) {
         $payload = json_decode((string)$ev['payload'], true);
         $payload = is_array($payload) ? $payload : [];
         $message = trim((string)($payload['message'] ?? ''));
         $user = (string)($payload['user'] ?? '');
         $src = (string)($payload['src_ip'] ?? '');
+        // sudo carries the command it ran; the cell shows it, the tooltip has
+        // the whole of it. The device page keeps every row — the run
+        // collapsing is the timeline page's reading aid, not this preview's.
+        $command = $ev['event_type'] === 'sudo.command' ? trim((string)($payload['command'] ?? '')) : '';
+        $commandCell = $command === ''
+            ? '<span class="muted">—</span>'
+            : '<code title="' . e($command) . '">' . e(mb_substr($command, 0, 80)) . (mb_strlen($command) > 80 ? '…' : '') . '</code>';
         $flagCell = $ev['suspicious']
             ? '<span class="badge warn" title="' . e((string)$ev['flag']) . '">' . e((string)$ev['flag']) . '</span>'
             : '<span class="muted">—</span>';
@@ -68,6 +75,7 @@ if ($timeline === []) {
             . '<td><code>' . e($user !== '' ? $user : '—') . '</code></td>'
             . '<td><code>' . e($src !== '' ? $src : '—') . '</code></td>'
             . '<td title="' . e($message) . '"><code>' . e($ev['event_type']) . '</code></td>'
+            . '<td>' . $commandCell . '</td>'
             . '<td>' . severityBadge((string)$ev['severity']) . '</td>'
             . '<td>' . $flagCell . '</td>'
             . '</tr>';

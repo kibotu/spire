@@ -1,6 +1,6 @@
 # Spire — handover
 
-**State: 2026-12-23 · v0.8.0 · suite green (129 tests, 633 assertions + 27 smoke checks).**
+**State: 2026-12-23 · v0.9.0 · suite green (131 tests, 645 assertions + 27 smoke checks).**
 
 Read in this order: [spec/spec.md](spec/spec.md) — the design; [README.md](README.md) —
 the product; [progress.md](progress.md) — the build history, incidents included; this
@@ -32,10 +32,10 @@ device socket.
 - **Retention**: spec §17 defaults (security events 180 days, metrics 7 days, …).
   Open findings and open alerts are never expired — they are work, not history.
   A `retention:` block in `secrets.yml` overrides any default.
-- **Portal**: signed-in overview (device state, active alerts, open findings — with
-  fixable and resolved counts — recent events) and per-device pages (the scan digest
-  carries the same fixable/resolved numbers per device). The device page leads with
-  the **access timeline**:
+- **Portal**: signed-in overview (device state, active alerts, a **what you can fix**
+  list — open findings with a known fix, the rest behind a toggle — resolved counts,
+  recent events) and per-device pages (the scan digest carries the fixable/resolved
+  numbers per device). The device page leads with the **access timeline**:
   ssh/sudo/session/service events, each with its own timestamp, user and source
   attribution, and suspicion flags — `failed authentication`, `brute force succeeded`,
   `root login`, `new source`, `high severity`. Flags are evidence, not verdicts (spec §5.7): an IP

@@ -29,6 +29,51 @@ $body = '<section class="cards">'
     . '<div class="card" data-live="resolved-findings"><b>' . e($summary['resolved_findings']) . '</b><span>resolved findings</span></div>'
     . '</section>';
 
+// The money question, right after the numbers: what can be fixed today.
+// Fixable = the scanner reported a fixed version (spec 5.4: never invented).
+// The rest hides behind a toggle — shown on demand, never silently gone.
+$fixable = $portal->findings(['fixable' => '1', 'limit' => 100]);
+$nofix = $portal->findings(['nofix' => '1', 'limit' => 100]);
+$body .= '<h2>What you can fix <small class="muted">open findings with a known fix — upgrade the package to close them</small></h2>';
+if ($fixable['items'] === []) {
+    $body .= '<p class="muted">Nothing to fix right now: ' . e((string)$fixable['total']) . ' of '
+        . e((string)$summary['open_findings']) . ' open findings have a known fix yet.</p>';
+} else {
+    $body .= '<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Device</th><th>Package</th><th>Installed</th><th>Fixed</th><th>Advisory</th><th>First seen</th></tr></thead><tbody>';
+    foreach ($fixable['items'] as $f) {
+        $body .= '<tr>'
+            . '<td>' . severityBadge((string)$f['severity']) . '</td>'
+            . '<td><a href="/device.php?d=' . urlencode((string)$f['device_key']) . '">' . e((string)$f['device_key']) . '</a></td>'
+            . '<td><code>' . e((string)$f['package_name']) . '</code></td>'
+            . '<td>' . e((string)($f['installed_version'] === '' ? '—' : $f['installed_version'])) . '</td>'
+            . '<td><b>' . e((string)$f['fixed_version']) . '</b></td>'
+            . '<td>' . ($f['url'] === '' || $f['url'] === null ? '—' : '<a href="' . e((string)$f['url']) . '" rel="nofollow noopener">source</a>') . '</td>'
+            . '<td>' . e((string)$f['first_seen_at']) . '</td>'
+            . '</tr>';
+    }
+    $body .= '</tbody></table></div>';
+    if (count($fixable['items']) < $fixable['total']) {
+        $body .= '<p class="muted">Showing the ' . e((string)count($fixable['items'])) . ' most severe of ' . e((string)$fixable['total']) . '.</p>';
+    }
+}
+if ($nofix['total'] > 0) {
+    $body .= '<details><summary>' . e((string)$nofix['total']) . ' findings without a known fix'
+        . (count($nofix['items']) < $nofix['total'] ? ' · showing the ' . e((string)count($nofix['items'])) . ' most severe' : '')
+        . '</summary>'
+        . '<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Device</th><th>Package</th><th>Installed</th><th>Advisory</th><th>First seen</th></tr></thead><tbody>';
+    foreach ($nofix['items'] as $f) {
+        $body .= '<tr>'
+            . '<td>' . severityBadge((string)$f['severity']) . '</td>'
+            . '<td><a href="/device.php?d=' . urlencode((string)$f['device_key']) . '">' . e((string)$f['device_key']) . '</a></td>'
+            . '<td><code>' . e((string)$f['package_name']) . '</code></td>'
+            . '<td>' . e((string)($f['installed_version'] === '' ? '—' : $f['installed_version'])) . '</td>'
+            . '<td>' . ($f['url'] === '' || $f['url'] === null ? '—' : '<a href="' . e((string)$f['url']) . '" rel="nofollow noopener">source</a>') . '</td>'
+            . '<td>' . e((string)$f['first_seen_at']) . '</td>'
+            . '</tr>';
+    }
+    $body .= '</tbody></table></div></details>';
+}
+
 $body .= '<h2>Devices</h2><div class="table-wrap"><table>'
     . '<thead><tr><th>Device</th><th>Role</th><th>System</th><th>Agent</th><th>State</th><th>Last heartbeat</th><th></th></tr></thead><tbody>';
 foreach ($devices as $d) {

@@ -80,6 +80,10 @@ h2 small { font-weight: 400; color: var(--muted); font-size: 0.8rem; }
 .card b { font-size: 1.6rem; line-height: 1; }
 .card span { color: var(--muted); font-size: 0.8rem; }
 
+/* Collapsed detail blocks (the overview's no-fix findings list) */
+details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margin: 0.7rem 0 0.35rem; }
+details[open] summary { margin-bottom: 0.5rem; }
+
 /* Tables */
 table {
     width: 100%;

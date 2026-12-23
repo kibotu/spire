@@ -114,6 +114,45 @@ final class TimelineTest extends ApiTestCase
         $this->assertSame('brute force succeeded', $rows[0]['flag']);
     }
 
+    /** collapseRuns(): failed-auth runs become one row; everything else stays. */
+    public function testFailedAuthRunsCollapse(): void
+    {
+        // Newest first, as the query returns them: the success, then three
+        // failures from one source back to back.
+        $rows = Portal::collapseRuns([
+            $this->row('ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], '2026-12-23 03:06:00'),
+            $this->row('ssh.login_failed', 'warning', ['user' => 'admin', 'src_ip' => '203.0.113.9'], '2026-12-23 03:05:00'),
+            $this->row('ssh.login_failed', 'warning', ['user' => 'admin', 'src_ip' => '203.0.113.9'], '2026-12-23 03:04:00'),
+            $this->row('ssh.login_failed', 'warning', ['user' => 'admin', 'src_ip' => '203.0.113.9'], '2026-12-23 03:00:00'),
+        ]);
+        $this->assertCount(2, $rows, 'the success keeps its row, the run carries one');
+        $this->assertSame('ssh.login_success', $rows[0]['event_type']);
+        $this->assertSame(3, (int)$rows[1]['run_count']);
+        $this->assertSame('2026-12-23 03:05:00', (string)$rows[1]['observed_at'], 'the newest member of the run carries the row');
+        $this->assertSame('2026-12-23 03:00:00', (string)$rows[1]['run_from'], 'the run starts at its oldest member');
+    }
+
+    public function testCollapseIsAdjacentOnlyAndNeverTouchesTheStory(): void
+    {
+        // A different source in between breaks the run: adjacency is the rule.
+        $rows = Portal::collapseRuns([
+            $this->row('ssh.login_failed', 'warning', ['user' => 'admin', 'src_ip' => '203.0.113.9'], '2026-12-23 03:05:00'),
+            $this->row('ssh.login_failed', 'warning', ['user' => 'admin', 'src_ip' => '198.51.100.7'], '2026-12-23 03:04:00'),
+            $this->row('ssh.login_failed', 'warning', ['user' => 'admin', 'src_ip' => '203.0.113.9'], '2026-12-23 03:03:00'),
+        ]);
+        $this->assertCount(3, $rows);
+
+        // Successes and sudo commands are the story: they never collapse,
+        // even adjacent and identical — the evidence stays exhaustive.
+        $rows = Portal::collapseRuns([
+            $this->row('ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], '2026-12-23 03:05:00'),
+            $this->row('ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], '2026-12-23 03:04:00'),
+            $this->row('sudo.command', 'notice', ['user' => 'admin', 'command' => '/usr/bin/true'], '2026-12-23 03:03:00'),
+            $this->row('sudo.command', 'notice', ['user' => 'admin', 'command' => '/usr/bin/true'], '2026-12-23 03:02:00'),
+        ]);
+        $this->assertCount(4, $rows);
+    }
+
     /** sourceHistory(): the first sighting per device+address, straight from the database. */
     public function testSourceHistoryIsPerDeviceAndEarliest(): void
     {

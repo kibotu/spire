@@ -39,14 +39,19 @@ registry, and a minimal portal — the first two phases of the spec's roadmap.
   every event with its own timestamp, user and source IP — flagged for the known
   attack patterns: failed authentication, a brute force that succeeded, root logins,
   a new source address, high severity. Evidence, not verdicts (spec §5.7): an IP is
-  not an identity, and a quiet night is not a clean one. `/timeline.php` is per
-  device: filter by event type, source address and time window, with hour-of-day and
-  by-type charts drawn by a vendored, pinned d3 (no CDN — the CSP is
-  `default-src 'self'`). A quiet hour is labelled as possibly-a-gap, never silently
-  quiet.
-- **Portal**: signed-in overview (device state, active alerts, open findings — with
-  fixable and resolved counts — recent events),
-  per-device detail pages (the access timeline leads, then heartbeats with clock-drift flag,
+  not an identity, and a quiet night is not a clean one. The page leads with a
+  one-line **gist** (counts by event kind); sudo commands get their own column —
+  every command in full; and back-to-back failed logins from one source collapse
+  into one run row, while the API and the database keep every event.
+  `/timeline.php` is per device: filter by event type, source address and time
+  window, with hour-of-day and by-type charts drawn by a vendored, pinned d3
+  (no CDN — the CSP is `default-src 'self'`). A quiet hour is labelled as
+  possibly-a-gap, never silently quiet.
+- **Portal**: signed-in overview (device state, active alerts, a **what you can fix**
+  list — open findings with a known fix, the rest behind a toggle — resolved counts,
+  recent events),
+  per-device detail pages (the access timeline leads — sudo commands in full — then
+  heartbeats with clock-drift flag,
   services, metrics, containers, findings, alert history), dark/light UI, **version in the
   footer of every page**,
   responsive on phones and desktops (tables swipe instead of squashing, touch-sized buttons),

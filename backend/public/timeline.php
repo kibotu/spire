@@ -59,6 +59,11 @@ try {
     $filterError = $e->getMessage();
 }
 
+// The reading order of the table: failed-auth runs collapse into one row
+// (Portal::collapseRuns); every other event keeps its own row. The API and
+// the database keep every event — this is only the page's reading aid.
+$rows = $timeline === null ? [] : Spire\Portal::collapseRuns($timeline['items']);
+
 // The charts follow the same window as the table.
 $hours = (int)($query['hours'] ?? 168);
 $activity = $portal->hourActivity($key, $hours);
@@ -76,9 +81,42 @@ $windows = ['24' => 'last day', '168' => 'last 7 days', '720' => 'last 30 days']
 $body = $timeline === null
     ? '<h2>Access timeline</h2><p class="form-error">' . e($filterError) . '</p>'
     : '<h2>Access timeline <small class="muted">' . e($key) . ' · ' . e($timeline['total']) . ' matching'
-        . ' · showing ' . count($timeline['items']) . ' (newest first)'
+        . ' · showing ' . count($rows) . ' rows (newest first)'
         . ($timeline['flagged'] > 0 ? ' · <span class="badge warn">' . e($timeline['flagged']) . ' flagged</span>' : '')
         . ' · ' . e($timeline['filters']) . ' · UTC</small></h2>';
+
+// The gist in one line: the known kinds, counted over the same window the
+// charts use. The charts are the shape; this is the story.
+if ($timeline !== null && $timeline['total'] > 0) {
+    $counts = [];
+    foreach ($types as $row) {
+        $counts[(string)$row['type']] = (int)$row['count'];
+    }
+    $known = ['ssh.login_success', 'ssh.login_failed', 'sudo.command', 'sudo.login_failed', 'service.failed', 'service.changed', 'session.opened', 'session.closed'];
+    $parts = [];
+    foreach ([['ssh.login_success', 'logins'], ['ssh.login_failed', 'failed logins'], ['sudo.command', 'sudo commands'], ['sudo.login_failed', 'sudo password failures']] as [$type, $label]) {
+        if (($counts[$type] ?? 0) > 0) {
+            $parts[] = '<b>' . $counts[$type] . '</b> ' . $label;
+        }
+    }
+    $sessions = (int)($counts['session.opened'] ?? 0) + (int)($counts['session.closed'] ?? 0);
+    if ($sessions > 0) {
+        $parts[] = '<b>' . $sessions . '</b> session events';
+    }
+    foreach ([['service.failed', 'service failures'], ['service.changed', 'service changes']] as [$type, $label]) {
+        if (($counts[$type] ?? 0) > 0) {
+            $parts[] = '<b>' . $counts[$type] . '</b> ' . $label;
+        }
+    }
+    foreach ($counts as $type => $n) {
+        if ($n > 0 && !in_array($type, $known, true)) {
+            $parts[] = '<b>' . $n . '</b> ' . $type; // a type outside the known list keeps its raw name
+        }
+    }
+    if ($parts !== []) {
+        $body .= '<p class="digest">' . implode(' · ', $parts) . '</p>';
+    }
+}
 
 // The filter form reuses the findings toolbar: same chips, same spacing.
 $body .= '<form class="findings-toolbar" method="get" action="/timeline.php">'
@@ -122,11 +160,13 @@ if ($timeline !== null && $timeline['total'] > 0) {
 if ($timeline !== null && $timeline['items'] === []) {
     $body .= '<p class="muted">No events match. Widen the window or clear the filters - or check that this device reports at all.</p>';
 } elseif ($timeline !== null) {
-    // One row per event: its own moment, the server's receipt beside it (spec 6:
-    // tamper stance), the evidence trail as tooltip. The device is the page's
-    // subject, so there is no device column.
-    $body .= '<div class="table-wrap"><table><thead><tr><th>When</th><th>Received</th><th>User</th><th>Source</th><th>Event</th><th>Severity</th><th>Flag</th></tr></thead><tbody>';
-    foreach ($timeline['items'] as $ev) {
+    // The table is the evidence and it stays exhaustive — except failed-auth
+    // runs, which collapse into one row (a brute force is one story, not
+    // twenty; the API and the database keep every event). sudo commands get
+    // their own column: what was run, in full, in the cell's tooltip. The
+    // device is the page's subject, so there is no device column.
+    $body .= '<div class="table-wrap"><table><thead><tr><th>When</th><th>Received</th><th>User</th><th>Source</th><th>Event</th><th>Command</th><th>Severity</th><th>Flag</th></tr></thead><tbody>';
+    foreach ($rows as $ev) {
         $payload = json_decode((string)$ev['payload'], true);
         $payload = is_array($payload) ? $payload : [];
         $message = trim((string)($payload['message'] ?? ''));
@@ -135,12 +175,27 @@ if ($timeline !== null && $timeline['items'] === []) {
         $flagCell = $ev['suspicious']
             ? '<span class="badge warn" title="' . e((string)$ev['flag']) . '">' . e((string)$ev['flag']) . '</span>'
             : '<span class="muted">—</span>';
+        // A collapsed run: the newest member carries the row; the count and
+        // the start ride along, the full range lives in the tooltip.
+        $runCount = (int)($ev['run_count'] ?? 1);
+        $whenAttr = '';
+        if ($runCount > 1) {
+            $whenAttr = ' title="' . e($runCount . ' events between ' . (string)$ev['run_from'] . ' and ' . (string)$ev['observed_at'] . ' UTC') . '"';
+        }
+        $eventCell = '<code>' . e((string)$ev['event_type']) . '</code>'
+            . ($runCount > 1 ? ' <span class="badge warn">×' . e((string)$runCount) . '</span>' : '');
+        // The command, for the events that carry one: sudo, in full.
+        $command = $ev['event_type'] === 'sudo.command' ? trim((string)($payload['command'] ?? '')) : '';
+        $commandCell = $command === ''
+            ? '<span class="muted">—</span>'
+            : '<code title="' . e($command) . '">' . e(mb_substr($command, 0, 80)) . (mb_strlen($command) > 80 ? '…' : '') . '</code>';
         $body .= '<tr>'
-            . '<td>' . e($ev['observed_at']) . '</td>'
+            . '<td' . $whenAttr . '>' . e((string)$ev['observed_at']) . '</td>'
             . '<td>' . e($ev['received_at']) . '</td>'
             . '<td><code>' . e($user !== '' ? $user : '—') . '</code></td>'
             . '<td><code>' . e($src !== '' ? $src : '—') . '</code></td>'
-            . '<td title="' . e($message) . '"><code>' . e($ev['event_type']) . '</code></td>'
+            . '<td title="' . e($message) . '">' . $eventCell . '</td>'
+            . '<td>' . $commandCell . '</td>'
             . '<td>' . severityBadge((string)$ev['severity']) . '</td>'
             . '<td>' . $flagCell . '</td>'
             . '</tr>';
