@@ -1,9 +1,10 @@
 <?php
 declare(strict_types=1);
 
-// Per-device detail. Order is value: the access timeline (who got in, when)
-// leads, then the scan findings (what needs patching), then health, then the
-// context — heartbeat, containers, metrics, alerts.
+// Per-device detail, ordered by value for the operator: what is wrong right now
+// (open alerts lead — they are the work item), then what needs patching (the
+// scan), then what happened (the access timeline), then the context — services,
+// containers, heartbeat, metrics. Identity stays at the top: it is the subject.
 $root = dirname(__DIR__); // public/ sits directly under the app root
 require $root . '/vendor/autoload.php';
 require __DIR__ . '/_layout.php';
@@ -21,8 +22,12 @@ if ($device === null) {
     exit;
 }
 
+// The status line carries the two things an operator reads first: is the device
+// reporting, and is anything on it actively wrong.
+$openAlerts = count(array_filter($device['alerts'], fn(array $a): bool => $a['status'] === 'open'));
 $body = '<h2>' . e($device['name']) . ' <small>' . e($device['device_key']) . '</small> '
     . ($device['enabled'] ? ($device['online'] ? '<span class="badge ok">online</span>' : '<span class="badge bad">stale</span>') : '<span class="badge muted">disabled</span>')
+    . ($openAlerts > 0 ? ' <span class="badge warn">' . e($openAlerts) . ' open alert' . ($openAlerts === 1 ? '' : 's') . '</span>' : '')
     . '</h2>';
 
 if ($device['enabled']) {
@@ -41,15 +46,32 @@ $body .= '<section class="cards">'
     . '<div class="card"><b>' . e($device['software_count']) . '</b><span>packages</span></div>'
     . '</section>';
 
-// The access timeline leads the page: who got in, when, from where - and which
+// Alerts lead the detail body: an open alert is the work item (a service down,
+// a brute force in flight, a device gone quiet); resolved rows are the record.
+// The payload already orders open first; this is where the trail gets read.
+$body .= '<h2>Alerts <small class="muted">open first · newest first · UTC</small></h2>';
+if ($device['alerts'] === []) {
+    $body .= '<p class="muted">No alerts on record.</p>';
+} else {
+    $body .= '<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Service</th><th>Status</th><th>Detail</th><th>Opened</th><th>Resolved</th></tr></thead><tbody>';
+    foreach ($device['alerts'] as $a) {
+        $statusClass = $a['status'] === 'open' ? 'warn' : 'ok';
+        $body .= '<tr><td>' . e($a['rule']) . '</td><td>' . e($a['service_name']) . '</td><td><span class="badge ' . $statusClass . '">' . e($a['status']) . '</span></td><td>' . e($a['detail']) . '</td><td>' . e($a['opened_at']) . '</td><td>' . e($a['resolved_at'] ?? '—') . '</td></tr>';
+    }
+    $body .= '</tbody></table></div>';
+}
+
+// The access timeline: who got in, when, from where - and which
 // patterns are worth a look. The flags are evidence, not verdicts (spec 5.7):
 // failed auth, a brute force that succeeded, root logins, high severity. The
 // raw journal message rides as a tooltip - that is the evidence trail.
 $timeline = Spire\Portal::flagEvents($device['events'], $device['source_history']);
 $flagged = count(array_filter($timeline, fn(array $ev): bool => $ev['suspicious']));
+// The full timeline page carries the filters and charts; this preview keeps
+// every row and links to it.
 $body .= '<h2>Access timeline <small class="muted">' . count($timeline) . ' events · '
     . ($flagged > 0 ? '<span class="badge warn">' . e($flagged) . ' flagged</span> ' : '')
-    . 'newest first · UTC</small></h2>';
+    . 'newest first · UTC · <a href="/timeline.php?d=' . urlencode($device['device_key']) . '">full timeline</a></small></h2>';
 if ($timeline === []) {
     $body .= '<p class="muted">No access events reported yet.</p>';
 } else {
@@ -95,7 +117,8 @@ if ($device['last_scan'] !== null) {
         $cves = array_sum(array_map('count', array_column($findings, 'vulnerabilities')));
         $fixable = count(array_unique(array_column(array_filter($findings, fn(array $f): bool => $f['fixed_version'] !== ''), 'package_name')));
         $body .= '<h2>Latest scan <small class="muted">' . e($device['last_scan']['scanner_version']) . ' / db ' . e($device['last_scan']['db_version']) . ' · ' . e($device['last_scan']['status']) . ' · one row per package</small></h2>'
-            . '<p class="digest"><b>' . e($packages) . '</b> packages · <b>' . e($cves) . '</b> open CVEs · <b>' . e($fixable) . '</b> fixable · <b>' . e($device['resolved_findings']) . '</b> resolved</p>'
+            // Fixable leads the digest: it is the number that turns into work.
+            . '<p class="digest"><b>' . e($fixable) . '</b> fixable · <b>' . e($cves) . '</b> open CVEs · <b>' . e($packages) . '</b> packages · <b>' . e($device['resolved_findings']) . '</b> resolved</p>'
             // Search, severity chips and the hide-no-fix toggle all act on the data-*
             // attributes below; findings.js does the DOM work. No JS: the full table.
             . '<div class="findings-toolbar">'
@@ -151,11 +174,15 @@ if ($device['last_scan'] !== null) {
     $body .= '<h2>Latest scan</h2><p class="muted">No scan reported for this device yet.</p>';
 }
 
-$body .= '<h2>Services</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Enabled</th><th>Last check</th><th>Status</th><th>Latency</th><th>Checked at</th></tr></thead><tbody>';
+// Failing checks lead the table: a red service is the day's work, not the
+// alphabetical one. Ties keep the SQL's name order (usort is stable).
+$rank = fn(array $svc): int => $svc['last_status'] === null ? 2 : ($svc['last_status'] === 'ok' ? 1 : 0);
+usort($device['services'], fn(array $a, array $b): int => $rank($a) <=> $rank($b));
+$body .= '<h2>Services</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Enabled</th><th>Status</th><th>Latency</th><th>Checked at</th></tr></thead><tbody>';
 foreach ($device['services'] as $svc) {
     $status = $svc['last_status'] === null ? '<span class="badge muted">no checks</span>'
         : ($svc['last_status'] === 'ok' ? '<span class="badge ok">ok</span>' : '<span class="badge bad">error</span>');
-    $body .= '<tr><td><code>' . e($svc['name']) . '</code></td><td>' . ($svc['enabled'] ? 'yes' : 'no') . '</td><td></td><td>' . $status . '</td><td>' . e($svc['last_latency_ms'] ?? '—') . '</td><td>' . e($svc['last_checked_at'] ?? '—') . '</td></tr>';
+    $body .= '<tr><td><code>' . e($svc['name']) . '</code></td><td>' . ($svc['enabled'] ? 'yes' : 'no') . '</td><td>' . $status . '</td><td>' . e($svc['last_latency_ms'] ?? '—') . '</td><td>' . e($svc['last_checked_at'] ?? '—') . '</td></tr>';
 }
 $body .= '</tbody></table></div>';
 
@@ -187,15 +214,6 @@ if ($latest !== []) {
     $body .= '<h2>Latest metrics</h2><div class="table-wrap"><table><thead><tr><th>Metric</th><th>Value</th><th>Observed</th></tr></thead><tbody>';
     foreach ($latest as $m) {
         $body .= '<tr><td><code>' . e($m['metric_name']) . '</code></td><td>' . e($m['value']) . '</td><td>' . e($m['observed_at']) . '</td></tr>';
-    }
-    $body .= '</tbody></table></div>';
-}
-
-if ($device['alerts'] !== []) {
-    $body .= '<h2>Alert history</h2><div class="table-wrap"><table><thead><tr><th>Rule</th><th>Service</th><th>Status</th><th>Detail</th><th>Opened</th><th>Resolved</th></tr></thead><tbody>';
-    foreach ($device['alerts'] as $a) {
-        $statusClass = $a['status'] === 'open' ? 'warn' : 'ok';
-        $body .= '<tr><td>' . e($a['rule']) . '</td><td>' . e($a['service_name']) . '</td><td><span class="badge ' . $statusClass . '">' . e($a['status']) . '</span></td><td>' . e($a['detail']) . '</td><td>' . e($a['opened_at']) . '</td><td>' . e($a['resolved_at'] ?? '—') . '</td></tr>';
     }
     $body .= '</tbody></table></div>';
 }

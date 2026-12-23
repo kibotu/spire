@@ -626,10 +626,12 @@ final class Portal
             'events' => $this->events(100, $deviceKey),
             // Whole-device source history, so the page can flag a new source too.
             'source_history' => $this->sourceHistory(),
+            // Open alerts lead: they are the work item, resolved history is the
+            // record. Within each, newest first.
             'alerts' => $this->db->all(
                 'SELECT r.name AS rule, a.service_name, a.status, a.detail, a.opened_at, a.resolved_at
                  FROM {p}alerts a JOIN {p}alert_rules r ON r.id = a.rule_id
-                 WHERE a.device_id = ? ORDER BY a.opened_at DESC LIMIT 20',
+                 WHERE a.device_id = ? ORDER BY (a.status = \'open\') DESC, a.opened_at DESC LIMIT 20',
                 [$id],
             ),
         ];

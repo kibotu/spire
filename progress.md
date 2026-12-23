@@ -436,6 +436,26 @@ are tracked at the bottom.
     deploy gate green; production: 137 → 0 open alerts, churn stopped, version
     0.10.0 served.
 
+- [x] **19. Device page: most valuable first (owner request, 2026-12-23)** —
+  the per-device page reordered by operator value: what is wrong right now, then
+  what needs patching, then what happened, then the context.
+  - **Alerts move up**: `Portal::device()` orders open alerts first in the payload
+    (resolved history after); the page renders the section right after the identity
+    cards, and the header gains an **N open alerts** badge beside the status. A new
+    test pins it (`testDevicePayloadLeadsWithOpenAlerts`): a resolved alert opened
+    later must not bury the open one — plain chronology did exactly that.
+  - **Scan digest leads with fixable** — the number that turns into work:
+    fixable · open CVEs · packages · resolved.
+  - **Access timeline** keeps its preview (every row) and gains a link to the full
+    per-device timeline (filters + charts).
+  - **Services**: the dead "Last check" column (always empty, duplicating "Checked
+    at") is gone; failing checks lead the table, ties keep the name order.
+  - Version 0.11.0.
+  - verify: `.\test.ps1` green — 135 tests, 675 assertions (+1), 27 smoke checks;
+    rendered against the local mirror end to end (online device, 2 open alerts,
+    brute-force events, a fixable CRITICAL, a failing docker check — header badge,
+    section order, digest and service order all confirmed → purged).
+
 ## Known leftovers (deliberate, not bugs)
 
 - `secrets.yml` still carries `production.api_key`, `nickname_salt`, `entry_hash_salt` and a

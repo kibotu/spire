@@ -41,6 +41,30 @@ final class AdminDevicesTest extends ApiTestCase
         $this->assertSame(404, $status);
     }
 
+    /** The device payload leads with the work item: an open alert before any resolved history. */
+    public function testDevicePayloadLeadsWithOpenAlerts(): void
+    {
+        $device = $this->provision('Docker Runner');
+        $deviceId = (int)$this->deviceRow($device['device_key'])['id'];
+        $ruleId = (int)$this->db->one("SELECT id FROM {p}alert_rules WHERE name = 'disk_space'")['id'];
+        // The resolved alert opened *later* than the open one: plain chronology
+        // would bury the action item under history.
+        $this->db->run(
+            "INSERT INTO {p}alerts (rule_id, device_id, service_name, status, detail, opened_at, resolved_at)
+             VALUES (?, ?, '', 'resolved', 'probe', DATE_SUB(NOW(), INTERVAL 60 SECOND), NOW())",
+            [$ruleId, $deviceId],
+        );
+        $this->db->run(
+            "INSERT INTO {p}alerts (rule_id, device_id, service_name, status, detail, opened_at)
+             VALUES (?, ?, '', 'open', 'probe', DATE_SUB(NOW(), INTERVAL 300 SECOND))",
+            [$ruleId, $deviceId],
+        );
+        [$status, $body] = $this->call('GET', '/admin/devices/' . $device['device_key'], null, $this->service());
+        $this->assertSame(200, $status);
+        $this->assertSame('open', $body['alerts'][0]['status'], 'the open alert leads');
+        $this->assertSame('resolved', $body['alerts'][1]['status']);
+    }
+
     public function testMigrateNeedsTheServiceKey(): void
     {
         [$status] = $this->call('POST', '/admin/migrate'); // no key at all

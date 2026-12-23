@@ -1,6 +1,6 @@
 # Spire — handover
 
-**State: 2026-12-23 · v0.10.0 · suite green (134 tests, 670 assertions + 27 smoke checks).**
+**State: 2026-12-23 · v0.11.0 · suite green (135 tests, 675 assertions + 27 smoke checks).**
 
 Read in this order: [spec/spec.md](spec/spec.md) — the design; [README.md](README.md) —
 the product; [progress.md](progress.md) — the build history, incidents included; this
@@ -34,12 +34,15 @@ device socket.
   A `retention:` block in `secrets.yml` overrides any default.
 - **Portal**: signed-in overview (device state, active alerts, a **what you can fix**
   list — open findings with a known fix, the rest behind a toggle — resolved counts,
-  recent events) and per-device pages (the scan digest carries the fixable/resolved
-  numbers per device). The device page leads with the **access timeline**:
-  ssh/sudo/session/service events, each with its own timestamp, user and source
-  attribution, and suspicion flags — `failed authentication`, `brute force succeeded`,
-  `root login`, `new source`, `high severity`. Flags are evidence, not verdicts (spec §5.7): an IP
-  is not an identity, and a quiet night is not a clean one.
+  recent events) and per-device pages, ordered most-valuable-first: **alerts** (open
+  ones lead — they are the work item), then the **scan** (the digest leads with the
+  fixable count), then the **access timeline** (ssh/sudo/session/service events, each
+  with its own timestamp, user and source attribution, and suspicion flags — `failed
+  authentication`, `brute force succeeded`, `root login`, `new source`, `high
+  severity`; the preview links to the full filtered timeline), then the context —
+  services (failing checks first), containers, heartbeat, metrics. Flags are evidence,
+  not verdicts (spec §5.7): an IP is not an identity, and a quiet night is not a clean
+  one.
 - **Access timeline, per device** (`/timeline.php?d=<key>`, no key = a picker;
   `GET /admin/timeline` stays cross-device for API consumers): one device's events in
   one chronological view — filters for event type, source address, time window and
