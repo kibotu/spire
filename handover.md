@@ -1,6 +1,6 @@
 # Spire — handover
 
-**State: 2026-12-23 · v0.9.0 · suite green (131 tests, 645 assertions + 27 smoke checks).**
+**State: 2026-12-23 · v0.10.0 · suite green (134 tests, 670 assertions + 27 smoke checks).**
 
 Read in this order: [spec/spec.md](spec/spec.md) — the design; [README.md](README.md) —
 the product; [progress.md](progress.md) — the build history, incidents included; this
@@ -52,7 +52,10 @@ device socket.
   as possibly-a-gap, never silently quiet.
 - **Alert rules** (spec §10, nine of them): device unreachable, service down, SSH
   brute force, unknown successful login, disk space, CPU, temperature (per-device
-  ceilings), critical and high vulnerabilities. Thresholds configurable in an
+  ceilings), critical and high vulnerabilities. An alert is an action item:
+  vulnerability alerts exist only while the package has a fixable finding (owner
+  decision 2026-12-23; no-fix findings stay in the findings view and the digest),
+  and unknown-login alerts fire once per source. Thresholds configurable in an
   `alerts:` block of `secrets.yml`; the daily digest mails the summary once a day
   (`bin/send-digest.php`, or the piggyback — `digest_log` is the guard). The rules
   whose data has no collector yet (container health, new accounts, listening ports,

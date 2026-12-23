@@ -400,6 +400,42 @@ are tracked at the bottom.
     collapseRuns (the new test caught it: the run row never grew) and a 7-char
     event_id in the check script the server's 8-char minimum refused (correctly).
 
+- [x] **18. Alerts become action items: churn fix + fix-gated vulnerability rules (owner report, 2026-12-23)** —
+  the owner's alert history and active-alerts table were noise on two counts; both
+  were confirmed against production before anything changed.
+  - **The churn (`unknown_ssh_login`)**: the rule's open condition is a historical
+    fact — "a success with no earlier sighting" — and stays true forever. After a
+    recovery, the next evaluation re-derived the same first login and re-opened:
+    open → resolve → open at every evaluation, mailing each time. On navi that was
+    five alerts from 192.168.178.27 in two hours — the owner's own desktop (31
+    logins, all `kibotu`). Fix: a source is alerted on **once** (`hasAlerted`, any
+    status); a returning address is known, not news. A genuinely new source still
+    alerts.
+  - **The noise (vulnerability rules)**: an alert is an action item, and a finding
+    without a known fix is not yet one (owner decision; a deliberate deviation from
+    the spec's "new finding on a successful scan" table). The rules open only while
+    the package has an open finding **with a fix** — the alert names the upgrade
+    ("CVE-X on pkg (installed Y -> fixed Z)"), appears the moment a fix is
+    published, and resolves when the upgrade lands and a successful scan confirms
+    it (spec 5.4/10). No-fix findings stay visible where they belong: the findings
+    view and the daily digest.
+  - **The migration**: the deploy's piggybacked evaluation closed all 137 open
+    alerts in one pass (`{"opened":0,"resolved":137}`): the 136 pre-gating vuln
+    alerts closed **silently** (their detail names no upgrade — mailing 137
+    "recovered!" at once would be noise of a different kind), the login alert's
+    recovery notified normally. A package that becomes fixable re-opens its alert,
+    fix named, on the next evaluation. Production verified: 0 open alerts; findings
+    untouched (14,865 open / 0 fixable / 29 critical / 3,252 resolved).
+  - **A pre-existing flake, fixed on the way**: the digest piggyback (2% of API
+    requests) raced DigestTest — a piggybacked digest claimed the day mid-test and
+    the deploy gate caught it. The piggyback is now `app.piggyback.enabled`
+    (default on; the test suite turns it off). Deterministic suite, no more
+    2%-per-run coin flips.
+  - Version 0.10.0.
+  - verify: `.\test.ps1` green — 134 tests, 670 assertions (+3), 27 smoke checks;
+    deploy gate green; production: 137 → 0 open alerts, churn stopped, version
+    0.10.0 served.
+
 ## Known leftovers (deliberate, not bugs)
 
 - `secrets.yml` still carries `production.api_key`, `nickname_salt`, `entry_hash_salt` and a

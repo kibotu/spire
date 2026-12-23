@@ -20,7 +20,11 @@ abstract class ApiTestCase extends TestCase
             ->with('database.name', 'spire_test')
             ->with('production.service_key', 'test-service-key-not-a-device-token')
             ->with('production.api_key', 'test-api-key-not-a-service-key')
-            ->with('security.rate_limit.enabled', false);
+            ->with('security.rate_limit.enabled', false)
+            // The random maintenance piggyback rides production traffic; in the
+            // suite it raced the tests' own assertions (a piggybacked digest
+            // claimed the day mid-test). Off here, on in production.
+            ->with('app.piggyback.enabled', false);
         $this->serviceKey = (string)$this->config->get('production.service_key');
         $this->db = new Db($this->config);
         $this->db->pdo->exec('SET FOREIGN_KEY_CHECKS = 0');

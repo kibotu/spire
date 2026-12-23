@@ -161,6 +161,15 @@ final class Alerts
         ) !== null;
     }
 
+    /** Has this rule already alerted on this entity — open or resolved? */
+    private function hasAlerted(int $ruleId, int $deviceId, string $service): bool
+    {
+        return $this->db->one(
+            "SELECT id FROM {p}alerts WHERE rule_id = ? AND device_id = ? AND service_name = ?",
+            [$ruleId, $deviceId, mb_substr($service, 0, 60)],
+        ) !== null;
+    }
+
     private function open(int $ruleId, int $deviceId, string $service, string $detail, int $now): bool
     {
         $service = mb_substr($service, 0, 60);
@@ -181,7 +190,12 @@ final class Alerts
         return true;
     }
 
-    private function resolve(int $alertId, int $now): bool
+    /**
+     * Close an open alert. $notify false closes it without a recovery mail —
+     * used for the one-time migration close of alerts opened before
+     * fix-gating; every other recovery notifies (spec 10).
+     */
+    private function resolve(int $alertId, int $now, bool $notify = true): bool
     {
         $changed = $this->db->run(
             "UPDATE {p}alerts SET status = 'resolved', resolved_at = FROM_UNIXTIME(?) WHERE id = ? AND status = 'open'",
@@ -191,6 +205,9 @@ final class Alerts
             return false; // another evaluator resolved it first; do not mail twice
         }
         // Spec 10: a recovery notification on the transition to resolved.
+        if (!$notify) {
+            return true;
+        }
         $alert = $this->db->one(
             'SELECT rule_id, device_id, service_name, detail, opened_at FROM {p}alerts WHERE id = ?',
             [$alertId],
@@ -227,7 +244,7 @@ final class Alerts
     private function openAlerts(int $ruleId): array
     {
         return $this->db->all(
-            "SELECT id, device_id, service_name, opened_at FROM {p}alerts WHERE rule_id = ? AND status = 'open'",
+            "SELECT id, device_id, service_name, detail, opened_at FROM {p}alerts WHERE rule_id = ? AND status = 'open'",
             [$ruleId],
         );
     }
@@ -324,7 +341,11 @@ final class Alerts
             if (filter_var($src, FILTER_VALIDATE_IP) === false) {
                 continue;
             }
-            if (!$this->hasOpen($ruleId, (int)$row['device_id'], $src)) {
+            // Once per source: the query above keeps returning every historical
+            // first sighting, and a source that already has an alert — open or
+            // resolved — is known, not news. Re-alerting on it churns
+            // open → resolve → open at every evaluation, and mails each time.
+            if (!$this->hasAlerted($ruleId, (int)$row['device_id'], $src)) {
                 if ($this->open($ruleId, (int)$row['device_id'], $src, "first login from $src on this device", $now)) {
                     $this->openedCount++;
                 }
@@ -459,10 +480,12 @@ final class Alerts
     }
 
     /**
-     * One vulnerability rule: open findings of that grade without an alert yet get
-     * one, per device+package; the alert resolves when no open finding remains
-     * for the package - a resolved finding is the spec's "successful comparable
-     * scan confirms absence" (5.4/10).
+     * One vulnerability rule. An alert exists only while the package has an open
+     * finding of that grade *with a known fix* (owner decision 2026-12-23): an
+     * alert is an action item, and a finding without a fix is not yet one - it
+     * stays visible in the findings view and the daily digest instead. The alert
+     * appears the moment a fix is published, and resolves when the upgrade lands
+     * and a successful scan confirms it (spec 5.4/10).
      */
     private function vulnerabilityRule(string $ruleName, string $severity, int $now): void
     {
@@ -473,13 +496,12 @@ final class Alerts
         $ruleId = (int)$rule['id'];
         $rows = $this->db->all(
             "SELECT device_id, package_name, installed_version, fixed_version, vulnerability_id
-             FROM {p}trivy_findings WHERE status = 'open' AND severity = ?",
+             FROM {p}trivy_findings WHERE status = 'open' AND severity = ? AND fixed_version <> ''",
             [$severity],
         );
         foreach ($rows as $row) {
             $package = mb_substr((string)$row['package_name'], 0, 60); // alerts.service_name is 60 wide
-            $fix = (string)$row['fixed_version'];
-            $detail = sprintf('%s on %s (installed %s%s)', (string)$row['vulnerability_id'], $package, (string)$row['installed_version'], $fix !== '' ? ' -> fixed ' . $fix : '');
+            $detail = sprintf('%s on %s (installed %s -> fixed %s)', (string)$row['vulnerability_id'], $package, (string)$row['installed_version'], (string)$row['fixed_version']);
             if (!$this->hasOpen($ruleId, (int)$row['device_id'], $package)) {
                 if ($this->open($ruleId, (int)$row['device_id'], $package, $detail, $now)) {
                     $this->openedCount++;
@@ -487,11 +509,21 @@ final class Alerts
             }
         }
         foreach ($this->openAlerts($ruleId) as $alert) {
+            // Stale = opened before fix-gating, so its detail names no upgrade.
+            $stale = !str_contains((string)$alert['detail'], '-> fixed');
             $left = (int)$this->db->one(
-                "SELECT COUNT(*) n FROM {p}trivy_findings WHERE device_id = ? AND package_name = ? AND status = 'open'",
-                [(int)$alert['device_id'], (string)$alert['service_name']],
+                "SELECT COUNT(*) n FROM {p}trivy_findings
+                 WHERE device_id = ? AND package_name = ? AND severity = ? AND status = 'open' AND fixed_version <> ''",
+                [(int)$alert['device_id'], (string)$alert['service_name'], $severity],
             )['n'];
-            if ($left === 0 && $this->resolve((int)$alert['id'], $now)) {
+            if ($left !== 0 && !$stale) {
+                continue; // still actionable, detail still names the upgrade
+            }
+            // A genuine recovery mails. A stale pre-gating alert closes
+            // silently — and the open loop re-opens it, fix named, on the
+            // next evaluation. Mailing 137 "recovered!" at once would be
+            // noise of a different kind.
+            if ($this->resolve((int)$alert['id'], $now, !$stale)) {
                 $this->resolvedCount++;
             }
         }

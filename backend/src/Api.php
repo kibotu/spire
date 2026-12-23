@@ -10,7 +10,7 @@ namespace Spire;
  */
 final class Api
 {
-    public const VERSION = '0.9.0';
+    public const VERSION = '0.10.0';
     public const BASE = '/api/v1';
 
     public readonly Router $router;
@@ -60,7 +60,9 @@ final class Api
             );
             $response = $this->router->dispatch($r);
             // No cron on shared hosting: alert evaluation and retention ride along on API traffic now and then.
-            // Maintenance must never turn a successful request into a 500.
+            // Maintenance must never turn a successful request into a 500. The piggyback
+            // is production behaviour only: `app.piggyback.enabled: false` (set by the
+            // test suite) keeps it from racing the tests' own assertions.
             $background = static function (callable $job): void {
                 try {
                     $job();
@@ -68,14 +70,15 @@ final class Api
                     error_log((string)$e);
                 }
             };
-            if (random_int(1, 100) === 1) {
+            $piggyback = (bool)$this->config->get('app.piggyback.enabled', true);
+            if ($piggyback && random_int(1, 100) === 1) {
                 $background(fn() => $this->alerts->evaluate());
             }
-            if (random_int(1, 200) === 1) {
+            if ($piggyback && random_int(1, 200) === 1) {
                 $background(fn() => $this->retention->expire());
             }
             // The daily digest rides along too; digest_log guards it to once a day.
-            if (random_int(1, 50) === 1) {
+            if ($piggyback && random_int(1, 50) === 1) {
                 $background(fn() => $this->digest->maybe());
             }
             return $response;

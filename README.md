@@ -26,9 +26,11 @@ registry, and a minimal portal — the first two phases of the spec's roadmap.
   impersonate another.
 - **Rate limiting** per device (always on) and per-IP login throttling (configurable).
 - **Alert evaluator**: nine rules (spec §10) — device unreachable, service down, SSH
-  brute force, unknown successful login, disk space, CPU, temperature (per-device
-  ceilings), critical and high vulnerabilities — one open alert per rule + device,
-  recovery with hysteresis. Alerts mail the admin account through PHP `mail()` (no
+  brute force, unknown successful login (**once per source**: a returning address is
+  known, not news), disk space, CPU, temperature (per-device ceilings), critical and
+  high vulnerabilities (**only while a fix exists** — an alert is an action item;
+  findings without a fix stay in the findings view and the daily digest) — one open
+  alert per rule + device, recovery with hysteresis. Alerts mail the admin account through PHP `mail()` (no
   SMTP client, no dependency) with bounded retry, and a daily digest summarizes once
   a day. The delivery record exists even when mail() refuses, because the record is
   the truth either way.

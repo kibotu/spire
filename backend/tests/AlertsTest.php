@@ -264,6 +264,99 @@ final class AlertsTest extends ApiTestCase
         $this->assertSame(1, $this->evaluator()->evaluate($this->t + 20)['resolved']);
     }
 
+    /**
+     * The churn fix (owner report 2026-12-23): the first-sighting query keeps
+     * returning every historical first login, so the old rule re-opened the
+     * same alert after every recovery — open → resolve → open, at every
+     * evaluation, mailing each time. A source is alerted on once, then it is
+     * known.
+     */
+    public function testUnknownLoginAlertsOncePerSource(): void
+    {
+        $device = $this->provision('Docker Runner');
+        // A first login from a new source: the alert.
+        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t - 60);
+        $this->assertSame(1, $this->evaluator()->evaluate($this->t)['opened']);
+
+        // The source is seen again: it resolves - and that is the end of it.
+        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t + 10);
+        $this->assertSame(1, $this->evaluator()->evaluate($this->t + 20)['resolved']);
+
+        // The same source logs in again: no re-alert.
+        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t + 30);
+        $result = $this->evaluator()->evaluate($this->t + 40);
+        $this->assertSame(0, $result['opened'], 'the historical first sighting must not re-fire after recovery');
+        $this->assertNull($this->db->one("SELECT id FROM {p}alerts WHERE status = 'open'"));
+
+        // A genuinely new source still alerts.
+        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '198.51.100.7'], $this->t + 50);
+        $this->assertSame(1, $this->evaluator()->evaluate($this->t + 60)['opened']);
+    }
+
+    /** An alert is an action item: a finding without a known fix raises none. */
+    public function testVulnerabilityAlertsRequireAFix(): void
+    {
+        $device = $this->provision('Docker Runner');
+        [$status] = $this->call('POST', '/trivy', [
+            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-fix-1',
+            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
+            'findings' => [
+                ['vulnerability_id' => 'CVE-2026-0001', 'package' => 'bash', 'installed_version' => '5.0', 'severity' => 'HIGH'],
+            ],
+        ], $this->deviceToken($device));
+        $this->assertSame(200, $status);
+        $this->assertSame(0, $this->evaluator()->evaluate($this->t)['opened'], 'no fix reported, no action item');
+
+        // A fix published: the alert appears, naming the upgrade.
+        [$status] = $this->call('POST', '/trivy', [
+            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-fix-2',
+            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
+            'findings' => [
+                ['vulnerability_id' => 'CVE-2026-0002', 'package' => 'openssl', 'installed_version' => '3.0.0', 'fixed_version' => '3.0.2', 'severity' => 'HIGH'],
+            ],
+        ], $this->deviceToken($device));
+        $this->assertSame(200, $status);
+        $result = $this->evaluator()->evaluate($this->t + 10);
+        $this->assertSame(1, $result['opened']);
+        $detail = (string)$this->db->one("SELECT detail FROM {p}alerts WHERE status = 'open'")['detail'];
+        $this->assertStringContainsString('openssl', $detail);
+        $this->assertStringContainsString('3.0.2', $detail, 'the upgrade is the action item');
+        $this->assertCount(1, $this->mails);
+    }
+
+    /**
+     * The one-time migration close: alerts opened before fix-gating (their
+     * detail names no upgrade) close silently — 137 "recovered!" mails at once
+     * would be noise of a different kind. A genuine recovery still notifies.
+     */
+    public function testStaleNoFixAlertsCloseSilently(): void
+    {
+        $device = $this->provision('Docker Runner');
+        [$status] = $this->call('POST', '/trivy', [
+            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-stale',
+            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
+            'findings' => [
+                ['vulnerability_id' => 'CVE-2026-0001', 'package' => 'bash', 'installed_version' => '5.0', 'severity' => 'HIGH'],
+            ],
+        ], $this->deviceToken($device));
+        $this->assertSame(200, $status);
+
+        // The alert as the pre-gating evaluator would have opened it: no fix named.
+        $deviceId = (int)$this->deviceRow($device['device_key'])['id'];
+        $ruleId = (int)$this->db->one("SELECT id FROM {p}alert_rules WHERE name = 'high_vulnerability'")['id'];
+        $this->db->run(
+            "INSERT INTO {p}alerts (rule_id, device_id, service_name, status, detail, opened_at)
+             VALUES (?, ?, ?, 'open', ?, FROM_UNIXTIME(?))",
+            [$ruleId, $deviceId, 'bash', 'CVE-2026-0001 on bash (installed 5.0)', $this->t - 60],
+        );
+
+        $result = $this->evaluator()->evaluate($this->t);
+        $this->assertSame(1, $result['resolved'], 'the stale alert closes: the package has no fixable finding');
+        $this->assertSame(0, $result['opened'], 'and the no-fix finding opens no alert');
+        $this->assertCount(0, $this->mails, 'the migration close does not mail');
+        $this->assertNotNull($this->db->one("SELECT resolved_at FROM {p}alerts")['resolved_at']);
+    }
+
     public function testDiskAlertsAndRecovers(): void
     {
         $device = $this->provision('Docker Runner');
