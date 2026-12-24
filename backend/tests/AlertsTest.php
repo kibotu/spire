@@ -107,10 +107,10 @@ final class AlertsTest extends ApiTestCase
         $this->assertSame('device_unreachable', $this->db->one('SELECT name FROM {p}alert_rules WHERE id = ?', [(int)$alert['rule_id']])['name']);
         $this->assertSame((int)$this->deviceRow($device['device_key'])['id'], (int)$alert['device_id']);
 
-        // The delivery record exists and the mail landed (spec 10).
+        // The delivery record exists and the mail landed.
         $this->assertNotNull($this->db->one("SELECT * FROM {p}alert_deliveries WHERE alert_id = ? AND sent = 1", [(int)$alert['id']]));
 
-        // One fresh heartbeat is not enough: recovery needs two (spec 5.1).
+        // One fresh heartbeat is not enough: recovery needs two.
         $this->heartbeatAt($device, $this->t + 10);
         $this->assertSame(0, $this->evaluator()->evaluate($this->t + 20)['resolved']);
         $this->assertNotNull($this->db->one("SELECT id FROM {p}alerts WHERE status = 'open'"));
@@ -163,7 +163,7 @@ final class AlertsTest extends ApiTestCase
 
         $this->evaluator()->evaluate($this->t);
         $this->assertCount(1, $this->mails, 'one notification on the transition to active');
-        $this->assertStringContainsString('device_unreachable', $this->mails[0]['subject']);
+        $this->assertStringContainsString('Device is silent', $this->mails[0]['subject']);
         $this->assertStringContainsString('Docker Runner', $this->mails[0]['subject']);
         $row = $this->db->one(
             "SELECT d.sent, d.result FROM {p}alert_deliveries d JOIN {p}alerts a ON a.id = d.alert_id WHERE a.status = 'open'"
@@ -173,7 +173,7 @@ final class AlertsTest extends ApiTestCase
         $this->assertStringContainsString('no heartbeat since', $this->mails[0]['message']);
     }
 
-    /** Spec 10: bounded retry — five attempts, exponential spacing, then it stops. */
+    /** Bounded retry — five attempts, exponential spacing, then it stops. */
     public function testFailedDeliveryIsRetriedWithBackoff(): void
     {
         $this->mailFails = true;
@@ -213,7 +213,7 @@ final class AlertsTest extends ApiTestCase
         $this->heartbeatAt($device, $this->t + 20);
         $this->evaluator()->evaluate($this->t + 40);
         $this->assertCount(2, $this->mails, 'open notification, then the recovery one');
-        $this->assertStringContainsString('recovered', $this->mails[1]['subject']);
+        $this->assertStringContainsString('Recovered', $this->mails[1]['subject']);
         $this->assertSame(
             ['sent', 'sent'],
             array_column($this->db->all('SELECT result FROM {p}alert_deliveries ORDER BY id'), 'result'),
@@ -226,13 +226,13 @@ final class AlertsTest extends ApiTestCase
         $this->markSeen($device, 0);
         $this->checkAt($device, 'sshd', 'error', $this->t - 60);
         $result = $this->evaluator()->evaluate($this->t);
-        $this->assertSame(0, $result['opened'], 'one transient failure is not an alert (spec 10)');
+        $this->assertSame(0, $result['opened'], 'one transient failure is not an alert');
     }
 
     public function testBruteForceAlertsAndRecovers(): void
     {
         $device = $this->provision('Docker Runner');
-        // Five failures from one address inside the window (spec 10 default: 5 in 600 s).
+        // Five failures from one address inside the window.
         foreach (range(1, 5) as $i) {
             $this->eventAt($device, 'ssh.login_failed', 'warning', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t - 100 - $i);
         }
@@ -247,123 +247,13 @@ final class AlertsTest extends ApiTestCase
         $this->assertSame(1, $this->evaluator()->evaluate($this->t + 700)['resolved']);
     }
 
-    public function testUnknownLoginAlertsAndRecovers(): void
-    {
-        $device = $this->provision('Docker Runner');
-        // A failure first, then a success from an address the device has seen:
-        // not unknown. And a success from an address it has never seen: unknown.
-        $this->eventAt($device, 'ssh.login_failed', 'warning', ['user' => 'admin', 'src_ip' => '198.51.100.7'], $this->t - 120);
-        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '198.51.100.7'], $this->t - 60);
-        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t - 60);
-        $result = $this->evaluator()->evaluate($this->t);
-        $this->assertSame(1, $result['opened'], 'only the unseen source raises the alert');
-        $this->assertSame('203.0.113.9', $this->db->one("SELECT service_name FROM {p}alerts WHERE status = 'open'")['service_name']);
-
-        // The address is seen again: no longer unknown.
-        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t + 10);
-        $this->assertSame(1, $this->evaluator()->evaluate($this->t + 20)['resolved']);
-    }
-
-    /**
-     * The churn fix (owner report 2026-12-23): the first-sighting query keeps
-     * returning every historical first login, so the old rule re-opened the
-     * same alert after every recovery — open → resolve → open, at every
-     * evaluation, mailing each time. A source is alerted on once, then it is
-     * known.
-     */
-    public function testUnknownLoginAlertsOncePerSource(): void
-    {
-        $device = $this->provision('Docker Runner');
-        // A first login from a new source: the alert.
-        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t - 60);
-        $this->assertSame(1, $this->evaluator()->evaluate($this->t)['opened']);
-
-        // The source is seen again: it resolves - and that is the end of it.
-        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t + 10);
-        $this->assertSame(1, $this->evaluator()->evaluate($this->t + 20)['resolved']);
-
-        // The same source logs in again: no re-alert.
-        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '203.0.113.9'], $this->t + 30);
-        $result = $this->evaluator()->evaluate($this->t + 40);
-        $this->assertSame(0, $result['opened'], 'the historical first sighting must not re-fire after recovery');
-        $this->assertNull($this->db->one("SELECT id FROM {p}alerts WHERE status = 'open'"));
-
-        // A genuinely new source still alerts.
-        $this->eventAt($device, 'ssh.login_success', 'info', ['user' => 'admin', 'src_ip' => '198.51.100.7'], $this->t + 50);
-        $this->assertSame(1, $this->evaluator()->evaluate($this->t + 60)['opened']);
-    }
-
-    /** An alert is an action item: a finding without a known fix raises none. */
-    public function testVulnerabilityAlertsRequireAFix(): void
-    {
-        $device = $this->provision('Docker Runner');
-        [$status] = $this->call('POST', '/trivy', [
-            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-fix-1',
-            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
-            'findings' => [
-                ['vulnerability_id' => 'CVE-2026-0001', 'package' => 'bash', 'installed_version' => '5.0', 'severity' => 'HIGH'],
-            ],
-        ], $this->deviceToken($device));
-        $this->assertSame(200, $status);
-        $this->assertSame(0, $this->evaluator()->evaluate($this->t)['opened'], 'no fix reported, no action item');
-
-        // A fix published: the alert appears, naming the upgrade.
-        [$status] = $this->call('POST', '/trivy', [
-            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-fix-2',
-            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
-            'findings' => [
-                ['vulnerability_id' => 'CVE-2026-0002', 'package' => 'openssl', 'installed_version' => '3.0.0', 'fixed_version' => '3.0.2', 'severity' => 'HIGH'],
-            ],
-        ], $this->deviceToken($device));
-        $this->assertSame(200, $status);
-        $result = $this->evaluator()->evaluate($this->t + 10);
-        $this->assertSame(1, $result['opened']);
-        $detail = (string)$this->db->one("SELECT detail FROM {p}alerts WHERE status = 'open'")['detail'];
-        $this->assertStringContainsString('openssl', $detail);
-        $this->assertStringContainsString('3.0.2', $detail, 'the upgrade is the action item');
-        $this->assertCount(1, $this->mails);
-    }
-
-    /**
-     * The one-time migration close: alerts opened before fix-gating (their
-     * detail names no upgrade) close silently — 137 "recovered!" mails at once
-     * would be noise of a different kind. A genuine recovery still notifies.
-     */
-    public function testStaleNoFixAlertsCloseSilently(): void
-    {
-        $device = $this->provision('Docker Runner');
-        [$status] = $this->call('POST', '/trivy', [
-            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-stale',
-            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
-            'findings' => [
-                ['vulnerability_id' => 'CVE-2026-0001', 'package' => 'bash', 'installed_version' => '5.0', 'severity' => 'HIGH'],
-            ],
-        ], $this->deviceToken($device));
-        $this->assertSame(200, $status);
-
-        // The alert as the pre-gating evaluator would have opened it: no fix named.
-        $deviceId = (int)$this->deviceRow($device['device_key'])['id'];
-        $ruleId = (int)$this->db->one("SELECT id FROM {p}alert_rules WHERE name = 'high_vulnerability'")['id'];
-        $this->db->run(
-            "INSERT INTO {p}alerts (rule_id, device_id, service_name, status, detail, opened_at)
-             VALUES (?, ?, ?, 'open', ?, FROM_UNIXTIME(?))",
-            [$ruleId, $deviceId, 'bash', 'CVE-2026-0001 on bash (installed 5.0)', $this->t - 60],
-        );
-
-        $result = $this->evaluator()->evaluate($this->t);
-        $this->assertSame(1, $result['resolved'], 'the stale alert closes: the package has no fixable finding');
-        $this->assertSame(0, $result['opened'], 'and the no-fix finding opens no alert');
-        $this->assertCount(0, $this->mails, 'the migration close does not mail');
-        $this->assertNotNull($this->db->one("SELECT resolved_at FROM {p}alerts")['resolved_at']);
-    }
-
     public function testDiskAlertsAndRecovers(): void
     {
         $device = $this->provision('Docker Runner');
         $this->metricAt($device, 'disk.free_percent', 10.0, $this->t - 30);
         $this->assertSame(1, $this->evaluator()->evaluate($this->t)['opened']);
         $detail = (string)$this->db->one("SELECT detail FROM {p}alerts WHERE status = 'open'")['detail'];
-        $this->assertStringContainsString('critical below 5%', $detail, 'the critical threshold rides in the detail');
+        $this->assertStringContainsString('10.0% free, the limit is 15%', $detail);
         $this->metricAt($device, 'disk.free_percent', 50.0, $this->t - 10);
         $this->assertSame(1, $this->evaluator()->evaluate($this->t + 10)['resolved']);
     }
@@ -387,7 +277,7 @@ final class AlertsTest extends ApiTestCase
         $this->metricAt($device, 'hw.temp_celsius', 60.0, $this->t - 10);
         $this->assertSame(1, $this->evaluator()->evaluate($this->t + 10)['resolved']);
 
-        // Spec 5.1: the ceiling is device-specific - 90 keeps 80 quiet on this one.
+        // The ceiling is device-specific - 90 keeps 80 quiet on this one.
         $other = $this->provision('Warm Pi');
         $otherKey = (string)$this->deviceRow($other['device_key'])['device_key'];
         $this->metricAt($other, 'hw.temp_celsius', 80.0, $this->t - 30);
@@ -398,33 +288,23 @@ final class AlertsTest extends ApiTestCase
         );
     }
 
-    public function testVulnerabilityAlertsAndResolve(): void
+    public function testWhatCanWaitDoesNotMail(): void
     {
-        $device = $this->provision('Docker Runner');
-        [$status] = $this->call('POST', '/trivy', [
-            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-vuln-1',
-            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
-            'findings' => [
-                ['vulnerability_id' => 'CVE-2026-0001', 'package' => 'openssl', 'installed_version' => '3.0.0', 'fixed_version' => '3.0.1', 'severity' => 'CRITICAL'],
-            ],
-        ], $this->deviceToken($device));
-        $this->assertSame(200, $status);
+        $device = $this->provision('Pi');
+        $this->metricAt($device, 'hw.temp_celsius', 80.0, $this->t - 30);
+        $this->assertSame(1, $this->evaluator()->evaluate($this->t)['opened']);
+        $this->evaluator()->evaluate($this->t + 600);
+        $this->assertCount(0, $this->mails, 'the digest has it');
+    }
 
-        $result = $this->evaluator()->evaluate($this->t);
-        $this->assertSame(1, $result['opened'], 'a new critical finding raises an alert');
-        $alert = $this->db->one("SELECT service_name, detail FROM {p}alerts WHERE status = 'open'");
-        $this->assertSame('openssl', $alert['service_name'], 'one alert per device and package');
-        $this->assertStringContainsString('CVE-2026-0001', (string)$alert['detail']);
-        $this->assertStringContainsString('3.0.1', (string)$alert['detail'], 'the fixed version travels with the alert');
-
-        // A successful comparable scan without the finding: resolved (spec 5.4/10).
-        [$status] = $this->call('POST', '/trivy', [
-            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-vuln-2',
-            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
-            'findings' => [],
-        ], $this->deviceToken($device));
-        $this->assertSame(200, $status);
-        $this->assertSame(1, $this->evaluator()->evaluate($this->t + 10)['resolved']);
+    public function testAServiceThatIsNoLongerWatchedClosesItsAlert(): void
+    {
+        $device = $this->provision('Pi');
+        $this->checkAt($device, 'nginx', 'error', $this->t - 120);
+        $this->checkAt($device, 'nginx', 'error', $this->t - 60);
+        $this->assertSame(1, $this->evaluator()->evaluate($this->t)['opened']);
+        $this->checkAt($device, 'ssh', 'ok', $this->t + 7000);
+        $this->assertSame(1, $this->evaluator()->evaluate($this->t + 7010)['resolved']);
     }
 
     public function testMalformedSourceAddressIsIgnoredAndValidOneStillAlerts(): void
@@ -450,7 +330,7 @@ final class AlertsTest extends ApiTestCase
     {
         $device = $this->provision('Docker Runner');
         $deviceId = (int)$this->deviceRow($device['device_key'])['id'];
-        $ruleId = (int)$this->db->one("SELECT id FROM {p}alert_rules WHERE name = 'ssh_brute_force'")['id'];
+        $ruleId = (int)$this->db->one("SELECT id FROM {p}alert_rules WHERE name = 'unknown_ssh_login'")['id'];
         $this->db->run(
             "INSERT INTO {p}alerts (rule_id, device_id, service_name, status, detail, opened_at)
              VALUES (?, ?, ?, 'open', ?, FROM_UNIXTIME(?))",
@@ -462,7 +342,7 @@ final class AlertsTest extends ApiTestCase
         $this->assertStringNotContainsString("\n", $this->mails[0]['subject']);
         $this->assertStringNotContainsString("\r", $this->mails[0]['subject']);
         $this->assertStringContainsString('203.0.113.9 Bcc: evil@example.test', $this->mails[0]['subject']);
-        $this->assertStringContainsString("Detail:   failed more\n", $this->mails[0]['message']);
+        $this->assertStringContainsString("failed more\n", $this->mails[0]['message']);
     }
 
     public function testDatabaseRejectsASecondOpenAlertButAllowsResolvedHistory(): void

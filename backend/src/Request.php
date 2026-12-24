@@ -5,7 +5,7 @@ namespace Spire;
 
 final class Request
 {
-    /** Largest body we read; bounds memory (spec §6). Real Trivy reports run MB-scale —
+    /** Largest body we read; bounds memory. Real Trivy reports run MB-scale —
      *  one Pi shipped 11,566 findings (~3 MB) on 2026-12-22 — so this is a guard rail. */
     public const MAX_BODY = 8 * 1024 * 1024;
 

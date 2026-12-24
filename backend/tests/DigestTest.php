@@ -3,115 +3,76 @@ declare(strict_types=1);
 
 namespace Spire\Tests;
 
-use Spire\{Alerts, Digest, Mailer};
+use Spire\{Digest, Mailer};
 
-/**
- * The daily digest (spec 10): one per day, whenever it runs. The guard is a row
- * in digest_log, so the test proves the guard and the content without a clock.
- */
+/** One mail a day with everything that could wait, and silence when there is nothing to say. */
 final class DigestTest extends ApiTestCase
 {
-    /** @var list<array{subject: string, message: string}> every mail the recorder saw */
+    /** @var list<array{subject: string, message: string}> */
     private array $mails = [];
 
-    private function mailer(): Mailer
+    private function digest(?callable $during = null): Digest
     {
-        return new Mailer(
+        return new Digest($this->db, new Mailer(
             $this->config->with('production.admin_email', 'admin@example.com'),
-            function (string $to, string $subject, array $headers, string $message): bool {
+            function (string $to, string $subject, array $headers, string $message) use ($during): bool {
                 $this->mails[] = ['subject' => $subject, 'message' => $message];
+                $during === null || $during();
                 return true;
             },
-        );
+        ), $this->config);
     }
 
-    private function digest(): Digest
+    /** 2026-12-21 is a Monday. */
+    private static function at(string $day, int $hour = 12): int
     {
-        return new Digest($this->db, $this->mailer(), $this->config);
+        return (int)strtotime(sprintf('%s %02d:00:00 UTC', $day, $hour));
     }
 
-    /** A device whose last heartbeat is past the stale threshold: one open alert. */
-    private function staleDevice(): void
+    private function alert(string $name, string $detail): void
     {
-        $device = $this->provision('Docker Runner');
-        $id = (int)$this->deviceRow($device['device_key'])['id'];
-        $this->db->run('UPDATE {p}devices SET last_seen_at = FROM_UNIXTIME(?) WHERE id = ?', [time() - 400, $id]);
-        (new Alerts($this->db, $this->mailer(), $this->config))->evaluate();
-    }
-
-    public function testDigestSendsOncePerDay(): void
-    {
-        $this->assertTrue($this->digest()->maybe(), 'a fresh day has no digest yet');
-        $this->assertCount(1, $this->mails);
-        $this->assertStringContainsString('daily digest', $this->mails[0]['subject']);
-
-        // The same day: the guard holds, however often traffic touches the server.
-        $this->assertNull($this->digest()->maybe());
-        $this->assertCount(1, $this->mails, 'no second mail on the same day');
-
-        $row = $this->db->one('SELECT sent, open_alerts FROM {p}digest_log');
-        $this->assertSame(1, (int)$row['sent'], 'the row records that mail landed');
-        $this->assertSame(0, (int)$row['open_alerts'], 'nothing to say yet');
-    }
-
-    public function testDigestCarriesTheOpenAlerts(): void
-    {
-        $this->staleDevice();
-        $this->assertTrue($this->digest()->maybe());
-        $this->assertStringContainsString('device_unreachable', $this->mails[0]['message']);
-        $this->assertStringContainsString('Docker Runner', $this->mails[0]['message']);
-        $row = $this->db->one('SELECT open_alerts FROM {p}digest_log');
-        $this->assertSame(1, (int)$row['open_alerts'], 'the row counts what the digest counted');
-    }
-
-    public function testReentrantDigestDuringSendDoesNotSendTwice(): void
-    {
-        $inner = 'not-called';
-        $digest = null;
-        $mailer = new Mailer(
-            $this->config->with('production.admin_email', 'admin@example.com'),
-            function (string $to, string $subject, array $headers, string $message) use (&$inner, &$digest): bool {
-                $this->mails[] = ['subject' => $subject, 'message' => $message];
-                $inner = $digest->maybe(); // another request arrives while this one sends
-                return true;
-            },
-        );
-        $digest = new Digest($this->db, $mailer, $this->config);
-        $this->assertTrue($digest->maybe());
-        $this->assertNull($inner, 'the claimed day blocks a second digest before mail goes out');
-        $this->assertCount(1, $this->mails);
-        $this->assertSame(1, (int)$this->db->one('SELECT sent FROM {p}digest_log')['sent'], 'the outer run records the send');
-    }
-
-    public function testDigestFlattensControlCharactersInLegacyRows(): void
-    {
-        $device = $this->provision('Docker Runner');
-        $deviceId = (int)$this->deviceRow($device['device_key'])['id'];
-        $this->db->run('UPDATE {p}devices SET name = ? WHERE id = ?', ["Docker\nRunner", $deviceId]);
-        $ruleId = (int)$this->db->one("SELECT id FROM {p}alert_rules WHERE name = 'disk_space'")['id'];
+        $id = (int)$this->deviceRow($this->provision('Pi')['device_key'])['id'];
+        $this->db->run('UPDATE {p}devices SET name = ? WHERE id = ?', [$name, $id]);
         $this->db->run(
-            "INSERT INTO {p}alerts (rule_id, device_id, service_name, status, detail, opened_at)
-             VALUES (?, ?, ?, 'open', ?, NOW())",
-            [$ruleId, $deviceId, "svc\nX", "line1\r\nline2"],
+            "INSERT INTO {p}alerts (rule_id, device_id, status, detail, opened_at) SELECT id, ?, 'open', ?, NOW() FROM {p}alert_rules WHERE name = 'disk_space'",
+            [$id, $detail],
         );
-        $this->assertTrue($this->digest()->maybe());
-        $this->assertStringContainsString('disk_space / svc X on Docker Runner: line1 line2', $this->mails[0]['message']);
     }
 
-    public function testDigestCountsFindings(): void
+    public function testItCarriesTheActionItemsOncePerDay(): void
     {
-        $device = $this->provision('Docker Runner');
-        [$status] = $this->call('POST', '/trivy', [
-            'schema_version' => 1, 'device_id' => $device['device_key'], 'scan_id' => 'scan-digest',
-            'observed_at' => $this->now(), 'target' => 'filesystem', 'status' => 'ok',
-            'findings' => [
-                ['vulnerability_id' => 'CVE-2026-9999', 'package' => 'openssl', 'installed_version' => '3.0.0', 'severity' => 'CRITICAL'],
-                ['vulnerability_id' => 'CVE-2026-9998', 'package' => 'zlib', 'installed_version' => '1.3', 'severity' => 'HIGH'],
-            ],
-        ], $this->deviceToken($device));
-        $this->assertSame(200, $status);
+        $this->alert('Docker Runner', '3.0% free');
+        $this->assertNull($this->digest()->maybe(self::at('2026-12-22', 3)), 'not in the middle of the night');
+        $this->assertTrue($this->digest()->maybe(self::at('2026-12-22')));
+        $this->assertStringContainsString('1 thing to look at', $this->mails[0]['subject']);
+        $this->assertStringContainsString('- Docker Runner: Disk is nearly full, 3.0% free', $this->mails[0]['message']);
+        $this->assertNull($this->digest()->maybe(self::at('2026-12-22', 18)), 'once a day');
+        $this->assertCount(1, $this->mails);
+    }
 
-        $this->assertTrue($this->digest()->maybe());
-        $this->assertStringContainsString('Open findings: 2 (CRITICAL 1, HIGH 1)', $this->mails[0]['message']);
+    public function testAQuietDaySaysNothingButAQuietWeekDoes(): void
+    {
+        $this->assertFalse($this->digest()->maybe(self::at('2026-12-22')));
+        $this->assertCount(0, $this->mails);
+        $this->assertTrue($this->digest()->maybe(self::at('2026-12-21')), 'a sign of life every Monday');
+        $this->assertStringContainsString('All quiet', $this->mails[0]['subject']);
+    }
+
+    public function testARequestDuringTheSendDoesNotSendTwice(): void
+    {
+        $inner = 'not called';
+        $digest = $this->digest(function () use (&$inner): void {
+            $inner = $this->digest()->maybe(self::at('2026-12-21'));
+        });
+        $this->assertTrue($digest->maybe(self::at('2026-12-21')));
+        $this->assertNull($inner);
+        $this->assertCount(1, $this->mails);
+    }
+
+    public function testControlCharactersCannotForgeLines(): void
+    {
+        $this->alert("Docker\nRunner", "line1\r\nline2");
+        $this->assertTrue($this->digest()->maybe(self::at('2026-12-22')));
+        $this->assertStringContainsString('- Docker Runner: Disk is nearly full, line1 line2', $this->mails[0]['message']);
     }
 }

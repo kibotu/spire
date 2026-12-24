@@ -1,8 +1,8 @@
 <?php
 declare(strict_types=1);
 
-// Delete history past its retention (spec 8/17). Open findings and open alerts are never deleted.
-// Cron: daily. Usage: php bin/expire-data.php
+// Deletes history past its age. Heartbeats already do this once a day; useful by hand.
+// Usage: php bin/expire-data.php
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 

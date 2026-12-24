@@ -1,0 +1,11 @@
+[Unit]
+Description=Spire agent: vulnerability scan, once a day
+
+[Timer]
+OnCalendar=*-*-* 02:00
+RandomizedDelaySec=2h
+Persistent=true
+Unit=spire-agent@scan.service
+
+[Install]
+WantedBy=timers.target

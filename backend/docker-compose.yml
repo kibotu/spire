@@ -1,21 +1,20 @@
 # Local mirror of production. Credentials match the `local:` block in secrets.yml.
-# Ports differ from the reference project's mirror (18080/33081) so both can run side by side.
-# `name` keeps project, containers, image and volume out of the reference project's `backend-*` names.
+# A second one can run beside it: SPIRE_PUBLISH=18082 SPIRE_DB_PUBLISH=33083 docker compose -p spire-demo up -d
 name: spire
 services:
   db:
-    image: mariadb:10.11
+    image: ${SPIRE_DB_IMAGE:-mariadb:10.11}   # mysql:8.4 works too
     environment:
-      MARIADB_ROOT_PASSWORD: root
-      MARIADB_DATABASE: spire
-      MARIADB_USER: spire
-      MARIADB_PASSWORD: spire
-    ports: ["127.0.0.1:33082:3306"]
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: spire
+      MYSQL_USER: spire
+      MYSQL_PASSWORD: spire
+    ports: ["127.0.0.1:${SPIRE_DB_PUBLISH:-33082}:3306"]
     volumes:
       - dbdata:/var/lib/mysql
       - ./docker/initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "mariadb-admin ping -h localhost -uroot -proot --silent"]
+      test: ["CMD-SHELL", "$$(command -v mariadb-admin || command -v mysqladmin) ping -h 127.0.0.1 -uroot -proot --silent"]
       interval: 3s
       retries: 30
   web:
@@ -24,7 +23,7 @@ services:
       SPIRE_ENV: local
       SPIRE_DB_HOST: db
       SPIRE_DB_PORT: "3306"
-    ports: ["127.0.0.1:18081:80"]
+    ports: ["127.0.0.1:${SPIRE_PUBLISH:-18081}:80"]
     volumes: [".:/var/www/spire"]
     depends_on:
       db: { condition: service_healthy }

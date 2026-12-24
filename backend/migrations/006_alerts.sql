@@ -1,5 +1,5 @@
 -- Alert rules, the alerts they raise, and the delivery record for every notification attempt.
--- An alert record exists even if email delivery fails (spec section 10).
+-- An alert record exists even if email delivery fails.
 CREATE TABLE {p}alert_rules (
     id INT UNSIGNED NOT NULL AUTO_INCREMENT,
     name VARCHAR(60) NOT NULL,

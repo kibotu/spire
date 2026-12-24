@@ -5,7 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-24
+
+Spire now answers three questions on one page: patched, running, hacked? The old pages were
+lists of everything. This one starts with what needs you.
+
+### Before you upgrade
+
+- Cron jobs that call `bin/rollup-metrics.php` can go. The script is gone.
+- `/timeline.php` and `/api/v1/admin/timeline` are now `/activity.php` and `/api/v1/admin/activity`.
+- Scripts that report to the API keep working. The new agent replaces them and reports more.
+
+### Added
+
+- **An agent**, in `agent/`. One script for any Linux with systemd: heartbeat, health, pending
+  updates, open ports, failed services, containers, logins, sudo, account changes, Trivy.
+- **Who did what**: activity grouped by person, automation, stranger and system, on a timeline,
+  with search and filters. Accounts used by tools are named in `access.automation_users`.
+- **Patched or not** comes from the package manager, with the last update, the last full upgrade
+  and whether a reboot is due.
+- **New alerts**: login after many failed attempts, first use of sudo, refused sudo, changed
+  accounts, new open port, forged log entry, gap in the access log.
+- **"I know about this"** closes a security alert.
+- A **Devices** page to add, remove and re-key devices, with the install command.
+- `bin/seed-demo.php` fills the local portal with made-up devices.
+- `run.sh` writes `secrets.yml` with fresh keys on the first run. Docker is all it needs.
+
+### Changed
+
+- Mail goes out right away only for security concerns, silent devices, stopped services and
+  nearly full disks. The rest waits for the daily mail, which stays away when there's nothing to say.
+- Every heartbeat keeps the alerts running, so cron is optional.
+- Vulnerabilities without an update no longer raise alerts or turn anything red.
+- A finding is one row now, not one per scan.
+- Light and dark theme, and pages built for phones as well as desktops.
+- The content security policy no longer allows inline styles or scripts.
+
+### Fixed
+
+- A second login from the same address closed the alert about the first one.
+- A successful login after a few failed ones could pass without an alert.
+- Forged log lines counted as real logins. The sender is checked now.
+- MySQL 8 works. Until now only MariaDB did, and CI tests both from here on.
+
+### Removed
+
+- The hourly metric rollups and the network events table. Nothing used them.
+- The old design document, the handover notes and the setup tutorials. The three READMEs replace them.
 
 ## [1.0.1] - 2026-12-23
 

@@ -13,7 +13,7 @@ check "$(code -X POST localhost:18081/api/v1/heartbeat)" 401 "heartbeat without 
 check "$(code localhost:18081/secrets.yml)" 403 "secrets.yml is denied"
 check "$(code localhost:18081/)" 302 "portal gated when signed out"
 check "$(code localhost:18081/login.php)" 200 "login page answers"
-check "$(curl -s localhost:18081/login.php | grep -c 'dashboard.js')" 0 "the login page loads no portal JS (it would poll the guarded API and bounce)"
+check "$(curl -s localhost:18081/login.php | grep -c 'app.js')" 0 "the login page loads no portal JS"
 
 API_KEY=$(docker compose exec -T web php bin/secret.php production.api_key)
 SERVICE_KEY=$(docker compose exec -T web php bin/secret.php production.service_key)
@@ -25,8 +25,8 @@ JAR=$(mktemp); trap 'rm -f "$JAR"' EXIT
 curl -s -o /dev/null -c "$JAR" localhost:18081/dev-login.php
 check "$(code -b "$JAR" localhost:18081/)" 200 "portal after dev sign-in"
 check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'Spire v')" 1 "the footer carries the version"
-check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'dashboard.js')" 1 "signed-in pages load the portal JS"
-check "$(code -b "$JAR" localhost:18081/timeline.php)" 200 "the timeline picker answers"
+check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'app.js')" 1 "signed-in pages load the portal JS"
+for page in activity updates devices; do check "$(code -b "$JAR" localhost:18081/$page.php)" 200 "the $page page answers"; done
 check "$(code -b "$JAR" localhost:18081/assets/d3.min.js)" 200 "the vendored d3 is served"
 check "$(curl -s localhost:18081/assets/d3.min.js | grep -c 'v7.9.2')" 1 "the vendored d3 carries its pinned version"
 check "$(code -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{"name":"smoke"}' localhost:18081/api/v1/admin/devices)" 403 "session write without CSRF refused"
@@ -35,9 +35,12 @@ check "$(code -b "$JAR" -X POST -H "X-CSRF-Token: $CSRF" -H 'Content-Type: appli
 check "$(code -b "$JAR" -X POST -H "X-CSRF-Token: $CSRF" localhost:18081/api/v1/admin/migrate)" 403 "a session cannot migrate (service key only)"
 
 # A full device round trip: provision with the service key, report, then revoke.
+
+# Leave no smoke devices behind.
+purge() { curl -s -o /dev/null -X DELETE -H "X-API-Key: $SERVICE_KEY" "localhost:18081/api/v1/admin/devices/$1"; curl -s -o /dev/null -X DELETE -H "X-API-Key: $SERVICE_KEY" "localhost:18081/api/v1/admin/devices/$1/purge"; }
 PROV=$(curl -s -X POST -H "X-API-Key: $SERVICE_KEY" -H 'Content-Type: application/json' -d '{"name":"smoke-pi"}' localhost:18081/api/v1/admin/devices)
-DEV_KEY=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["device_key"])' "$PROV")
-DEV_TOKEN=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["token"])' "$PROV")
+field() { grep -oE "\"$1\":\"[^\"]*\"" <<< "$PROV" | cut -d'"' -f4; }
+DEV_KEY=$(field device_key) DEV_TOKEN=$(field token)
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\"}" localhost:18081/api/v1/heartbeat)" 200 "device reports with its token"
 check "$(code -X POST -H "X-Device-Token: wrong" -H 'Content-Type: application/json' -d '{"schema_version":1}' localhost:18081/api/v1/heartbeat)" 401 "a wrong token is refused"
@@ -46,14 +49,14 @@ check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" localhost:18081/api/v1/adm
 curl -s -o /dev/null -X DELETE -H "X-API-Key: $SERVICE_KEY" "localhost:18081/api/v1/admin/devices/$DEV_KEY"
 check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\"}" localhost:18081/api/v1/heartbeat)" 401 "a revoked device stops reporting"
 
-# The timeline is per device: its page answers, an unknown key is a 404, and a
-# revoked device keeps its timeline (evidence stays after the device leaves).
-check "$(code -b "$JAR" "localhost:18081/timeline.php?d=$DEV_KEY")" 200 "the device timeline answers"
-check "$(code -b "$JAR" "localhost:18081/timeline.php?d=nope")" 404 "an unknown device is a 404"
+# A removed device keeps its page: evidence stays after the device leaves.
+check "$(code -b "$JAR" "localhost:18081/device.php?d=$DEV_KEY")" 200 "a removed device keeps its page"
+check "$(code -b "$JAR" "localhost:18081/device.php?d=nope")" 404 "an unknown device is a 404"
 
 # Sign out: POST + CSRF; the session dies server-side, not just in the browser.
 check "$(code -b "$JAR" localhost:18081/logout.php)" 405 "logout requires POST"
 check "$(code -b "$JAR" -X POST localhost:18081/logout.php)" 403 "logout without CSRF refused"
 curl -s -o /dev/null -b "$JAR" -c "$JAR" -X POST -d "csrf=$CSRF" localhost:18081/logout.php
 check "$(code -b "$JAR" localhost:18081/)" 302 "the signed-out session is dead server-side"
+for key in $(curl -s -H "X-API-Key: $SERVICE_KEY" localhost:18081/api/v1/admin/devices | grep -oE '"device_key":"smoke(-pi)?-[0-9a-f]{4}"' | cut -d'"' -f4); do purge "$key"; done
 echo "  ok   smoke complete"

@@ -22,7 +22,7 @@ final class LoginGuard
         }
         $now ??= time();
         foreach ($this->buckets($ip, $now) as $bucket) {
-            $row = $this->db->one('SELECT hits FROM {p}rate_limits WHERE bucket = ? AND window = ?', [$bucket['bucket'], $bucket['window']]);
+            $row = $this->db->one('SELECT hits FROM {p}rate_limits WHERE bucket = ? AND `window` = ?', [$bucket['bucket'], $bucket['window']]);
             if ($row !== null && (int)$row['hits'] >= $bucket['cap']) {
                 return true;
             }
@@ -40,20 +40,20 @@ final class LoginGuard
             // hits must be seeded to 1 on insert - the ON DUPLICATE branch only
             // increments, and a 0 would make the first failure of a window free.
             $this->db->run(
-                'INSERT INTO {p}rate_limits (bucket, window, hits) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE hits = hits + 1',
+                'INSERT INTO {p}rate_limits (bucket, `window`, hits) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE hits = hits + 1',
                 [$bucket['bucket'], $bucket['window']],
             );
         }
         // Failures are the rare path, so cleaning here is cheap and keeps the table bounded.
-        $this->db->run("DELETE FROM {p}rate_limits WHERE bucket LIKE 'login|%' AND window < ?", [intdiv($now, 3600) - 2]);
-        $this->db->run("DELETE FROM {p}rate_limits WHERE bucket LIKE 'login|%|m%' AND window < ?", [intdiv($now, 60) - 120]);
+        $this->db->run("DELETE FROM {p}rate_limits WHERE bucket LIKE 'login|%' AND `window` < ?", [intdiv($now, 3600) - 2]);
+        $this->db->run("DELETE FROM {p}rate_limits WHERE bucket LIKE 'login|%|m%' AND `window` < ?", [intdiv($now, 60) - 120]);
     }
 
     public function recordSuccess(string $ip, ?int $now = null): void
     {
         $now ??= time();
         foreach ($this->buckets($ip, $now) as $bucket) {
-            $this->db->run('DELETE FROM {p}rate_limits WHERE bucket = ? AND window = ?', [$bucket['bucket'], $bucket['window']]);
+            $this->db->run('DELETE FROM {p}rate_limits WHERE bucket = ? AND `window` = ?', [$bucket['bucket'], $bucket['window']]);
         }
     }
 

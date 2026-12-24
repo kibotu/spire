@@ -1,7 +1,9 @@
 <?php
 declare(strict_types=1);
 
-// Shared chrome for the portal pages. The footer always carries the version (product requirement).
+// Shared by every portal page: the frame, the session check and the small building blocks.
+
+use Spire\Overview;
 
 function e(mixed $v): string
 {
@@ -11,7 +13,7 @@ function e(mixed $v): string
 /** Only our own pages: an open redirect after sign-in would make this a phishing helper. */
 function safeNext(?string $next): string
 {
-    if ($next !== null && preg_match('#^/(device\.php\?d=[A-Za-z0-9_-]+|timeline\.php(\?[A-Za-z0-9_.=&%-]*)?)?/?$#', $next) && !str_contains($next, '//')) {
+    if ($next !== null && preg_match('#^/((device|activity|updates|devices)\.php(\?[A-Za-z0-9_.:=&%+-]*)?)?$#', $next)) {
         return $next;
     }
     return '/';
@@ -28,20 +30,29 @@ function is_https(Spire\Config $config): bool
     );
 }
 
-/** Redirects to the login page when no live session cookie is present. */
-function require_session(Spire\Config $config, Spire\Db $db): Spire\Sessions
+/** Config and database for a signed-in page; everyone else goes to the login page. @return array{0: Spire\Config, 1: Spire\Db} */
+function portal(): array
 {
-    $sessions = new Spire\Sessions($db, $config);
-    if ($sessions->token($_COOKIE[Spire\Sessions::COOKIE] ?? null) === null) {
+    $config = Spire\Config::load(dirname(__DIR__) . '/secrets.yml');
+    $db = new Spire\Db($config);
+    if ((new Spire\Sessions($db, $config))->token($_COOKIE[Spire\Sessions::COOKIE] ?? null) === null) {
         header('Location: /login.php?next=' . urlencode((string)($_SERVER['REQUEST_URI'] ?? '/')));
         exit;
     }
-    return $sessions;
+    return [$config, $db];
 }
 
-function page(string $title, string $body, bool $signedIn = false): void
+/** Query parameters as strings; ?a[]=x is never valid here. @return array<string,string> */
+function query(): array
 {
-    $version = Spire\Api::VERSION;
+    return array_filter($_GET, 'is_string');
+}
+
+/** The body refreshes itself every minute when $live is set (assets/app.js). */
+function page(string $title, string $body, bool $signedIn = false, bool $live = false): void
+{
+    $current = basename((string)($_SERVER['SCRIPT_NAME'] ?? ''));
+    $nav = ['index.php' => ['/', 'Home', 'home'], 'activity.php' => ['/activity.php', 'Activity', 'activity'], 'updates.php' => ['/updates.php', 'Updates', 'patched'], 'devices.php' => ['/devices.php', 'Devices', 'device']];
     ?>
 <!doctype html>
 <html lang="en">
@@ -51,48 +62,185 @@ function page(string $title, string $body, bool $signedIn = false): void
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
 <title><?= e($title) ?> · Spire</title>
-<link rel="stylesheet" href="/assets/ui.css">
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/ui.css?v=<?= e(Spire\Api::VERSION) ?>">
+<script src="/assets/theme.js?v=<?= e(Spire\Api::VERSION) ?>"></script>
 </head>
 <body>
 <header class="top">
-    <a class="brand" href="/">Spire</a>
+    <a class="brand" href="/"><img src="/assets/icon.svg" alt="" width="24" height="24">Spire</a>
     <?php if ($signedIn): ?>
-    <nav>
-        <a href="/">Overview</a>
-        <a href="/timeline.php">Timeline</a>
-        <span class="spacer"></span>
-        <form method="post" action="/logout.php">
-            <input type="hidden" name="csrf" value="<?= e($_COOKIE[Spire\Sessions::CSRF_COOKIE] ?? '') ?>">
-            <button type="submit">Sign out</button>
-        </form>
+    <nav aria-label="Main">
+        <?php foreach ($nav as $file => [$href, $label, $icon]): ?>
+        <a href="<?= e($href) ?>"<?= $file === $current ? ' aria-current="page"' : '' ?>><?= icon($icon) ?><span><?= e($label) ?></span></a>
+        <?php endforeach; ?>
     </nav>
     <?php endif; ?>
+    <div class="top-tools">
+        <button type="button" class="icon-button" data-theme-toggle aria-label="Switch between day and night"><?= icon('theme') ?></button>
+        <?php if ($signedIn): ?>
+        <form method="post" action="/logout.php">
+            <input type="hidden" name="csrf" value="<?= e($_COOKIE[Spire\Sessions::CSRF_COOKIE] ?? '') ?>">
+            <button type="submit" class="icon-button" aria-label="Sign out"><?= icon('out') ?></button>
+        </form>
+        <?php endif; ?>
+    </div>
 </header>
-<main>
+<main<?= $live ? ' data-live' : '' ?>>
 <?= $body ?>
 </main>
-<footer>
-    Spire v<?= e($version) ?> · self-hosted observability · <a href="/api/v1/health">API health</a>
-</footer>
+<footer>Spire v<?= e(Spire\Api::VERSION) ?></footer>
 <?php if ($signedIn): ?>
-<script src="/assets/dashboard.js"></script>
+<script src="/assets/d3.min.js"></script>
+<script src="/assets/app.js?v=<?= e(Spire\Api::VERSION) ?>"></script>
 <?php endif; ?>
 </body>
 </html>
 <?php
 }
 
-function stateBadge(bool|int|string $online): string
+/** Line icons, drawn in the current text color. */
+function icon(string $name): string
 {
-    return $online ? '<span class="badge ok">online</span>' : '<span class="badge bad">offline</span>';
+    $paths = [
+        'home' => '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+        'activity' => '<path d="M3 6h18M3 12h12M3 18h7"/>',
+        'patched' => '<path d="M12 4v11m0 0l-4-4m4 4l4-4M4 20h16"/>',
+        'device' => '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+        'running' => '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+        'access' => '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6z"/>',
+        'theme' => '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>',
+        'out' => '<path d="M14 4h5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-5M10 8l-4 4 4 4M6 12h10"/>',
+        'ok' => '<path d="M5 13l4 4L19 7"/>',
+        'todo' => '<path d="M12 7v6m0 4h.01"/>',
+        'bad' => '<path d="M7 7l10 10M17 7L7 17"/>',
+        'unknown' => '<path d="M9 9a3 3 0 1 1 4 2.800c-.7.4-1 .9-1 1.700m0 3.500h.01"/>',
+        'person' => '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.500-6 8-6s8 2 8 6"/>',
+        'stranger' => '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.500-6 8-6M17 15v3m0 3h.01"/>',
+        'automation' => '<rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4M9 13h.01M15 13h.01"/>',
+        'system' => '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/>',
+    ];
+    return '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' . ($paths[$name] ?? '') . '</svg>';
 }
 
-function severityBadge(string $severity): string
+/** A UTC database time as "3 hours ago"; the exact local time is in the tooltip (assets/app.js). */
+function ago(int|string|null $at, string $never = 'never'): string
 {
-    $class = match ($severity) {
-        'critical', 'CRITICAL' => 'bad',
-        'error', 'ERROR', 'HIGH' => 'warn',
-        default => 'muted',
-    };
-    return '<span class="badge ' . $class . '">' . e($severity) . '</span>';
+    if ($at === null || $at === '') {
+        return e($never);
+    }
+    $ts = is_int($at) ? $at : (int)strtotime($at . (preg_match('/[Z+]/', $at) ? '' : ' UTC'));
+    $s = time() - $ts;
+    return '<time datetime="' . gmdate('Y-m-d\TH:i:s\Z', $ts) . '">' . e($s < 60 ? 'just now' : Overview::duration($s) . ' ago') . '</time>';
+}
+
+/** The round mark for ok, todo, bad and unknown. Shape and color, so it works without color. */
+function mark(string $state): string
+{
+    $label = ['ok' => 'Fine', 'todo' => 'To do', 'bad' => 'Needs you now', 'unknown' => 'Unknown'][$state] ?? $state;
+    return '<span class="mark ' . e($state) . '" role="img" aria-label="' . e($label) . '">' . icon($state) . '</span>';
+}
+
+/** @param array<string, array{state: string, text: string, detail: string}> $verdicts */
+function verdictTiles(array $verdicts): string
+{
+    $links = ['patched' => 'Patched?', 'running' => 'Running?', 'access' => 'Hacked?'];
+    $out = '<section class="verdicts" aria-label="The short answer">';
+    foreach ($verdicts as $question => $v) {
+        $out .= '<div class="verdict ' . e($v['state']) . '">' . mark($v['state']) . '<div><h2>' . e($links[$question]) . '</h2><p><b>' . e($v['text']) . '</b></p><p class="muted">' . e($v['detail']) . '</p></div></div>';
+    }
+    return $out . '</section>';
+}
+
+/** @param list<array<string,mixed>> $actions */
+function actionList(array $actions, bool $named = true): string
+{
+    if ($actions === []) {
+        return '<p class="all-good">' . mark('ok') . ' Nothing to do. Everything that can be done is done.</p>';
+    }
+    $out = '<ul class="actions scroll">';
+    foreach ($actions as $a) {
+        $url = '/device.php?d=' . urlencode((string)$a['device_key']);
+        $command = str_starts_with($a['advice'], 'sudo ');
+        $out .= '<li class="' . e($a['state']) . '">' . mark($a['state']) . '<div class="action-text"><p><b>' . e($a['title']) . '</b>'
+            . ($named ? ' on <a href="' . e($url) . '">' . e($a['device_name']) . '</a>' : '') . ' <span class="muted">' . ago($a['since']) . '</span></p>'
+            . '<p>' . e($a['detail']) . '</p>'
+            . ($a['advice'] === '' ? '' : ($command
+                ? '<p class="command"><code>' . e($a['advice']) . '</code><button type="button" class="small" data-copy="' . e($a['advice']) . '">Copy</button></p>'
+                : '<p class="muted">' . e($a['advice']) . '</p>'))
+            . '</div>'
+            . ($a['alert_id'] === null ? '' : '<button type="button" data-acknowledge="' . (int)$a['alert_id'] . '">I know about this</button>')
+            . '</li>';
+    }
+    return $out . '</ul>';
+}
+
+/** The d3 graph (assets/app.js). The same events are listed as text, so it is decoration for screen readers. */
+function timeline(array $feed, array $lanes, string $label, string $more = ''): string
+{
+    return '<div class="timeline" data-timeline="' . e(json_encode(['from' => $feed['from'], 'to' => $feed['to'], 'lanes' => $lanes, 'marks' => $feed['marks']])) . '"'
+        . ($more === '' ? '' : ' data-more="' . e($more) . '"') . ' role="img" aria-label="' . e($label) . '"></div>'
+        . '<p class="legend" aria-hidden="true"><span class="normal">normal</span><span class="warn">worth a look</span><span class="bad">alarming</span><span class="quiet">routine</span></p>';
+}
+
+/** Range picker as links, so it works without JavaScript. */
+function ranges(int $hours, string $path, array $query = []): string
+{
+    $out = '<div class="segments" role="group" aria-label="Time range">';
+    foreach ([24 => '24 h', 168 => '7 days', 720 => '30 days'] as $h => $label) {
+        $out .= '<a href="' . e($path . '?' . http_build_query(['hours' => $h] + $query)) . '"' . ($h === $hours ? ' aria-current="true"' : '') . '>' . e($label) . '</a>';
+    }
+    return $out . '</div>';
+}
+
+/** One bar per day: how much of it the device was heard from. */
+function availabilityStrip(array $availability): string
+{
+    $out = '<svg class="strip" viewBox="0 0 ' . (count($availability['days']) * 4) . ' 16" preserveAspectRatio="none" role="img" aria-label="'
+        . ($availability['percent'] === null ? 'Not monitored yet' : 'Reachable ' . $availability['percent'] . ' percent of the last ' . Overview::DAYS . ' days') . '">';
+    foreach ($availability['days'] as $i => $day) {
+        $p = $day['percent'];
+        $class = $p === null ? 'none' : ($p >= 99 ? 'ok' : ($p >= 90 ? 'todo' : 'bad'));
+        $out .= '<rect class="' . $class . '" x="' . ($i * 4) . '" y="0" width="3" height="16"><title>' . e($day['day'] . ': ' . ($p === null ? 'not monitored' : "$p %")) . '</title></rect>';
+    }
+    return $out . '</svg>';
+}
+
+/** @param list<array<string,mixed>> $groups as Activity::group() returns them */
+function actorList(array $groups, bool $devices = true, int $openFirst = 2): string
+{
+    $types = ['person' => 'person', 'stranger' => 'failed to log in', 'automation' => 'automation', 'system' => 'the device itself'];
+    $out = '';
+    foreach ($groups as $i => $g) {
+        $alarming = in_array($g['tone'], ['warn', 'bad'], true);
+        $out .= '<details class="actor ' . e($g['tone']) . '" id="actor-' . e(substr(md5($g['key']), 0, 8)) . '"' . ($alarming || $i < $openFirst ? ' open' : '') . '><summary>'
+            . '<span class="avatar ' . e($g['type']) . '">' . icon($g['type']) . '</span><span class="actor-name"><b>' . e($g['name']) . '</b> <span class="muted">' . e($types[$g['type']])
+            . ($devices && $g['type'] !== 'system' ? ' on ' . e(implode(', ', $g['devices'])) : '') . '</span></span>'
+            . ($alarming ? '<span class="pill ' . e($g['tone']) . '">' . ($g['tone'] === 'bad' ? 'alarming' : 'worth a look') . '</span>' : '')
+            . '<span class="muted actor-count">' . e(Overview::count($g['count'], 'event')) . '</span></summary><ul class="lines scroll">';
+        foreach ($g['lines'] as $line) {
+            $out .= '<li class="' . e($line['tone']) . '"><span class="dot"></span><span class="line-text">' . e($line['text'])
+                . ($line['code'] !== '' ? ' <code>' . e($line['code']) . '</code>' : '') . ($line['count'] > 1 ? ' <b class="times">' . (int)$line['count'] . '×</b>' : '')
+                . ($line['note'] !== '' ? '<small class="muted">' . e($line['note']) . '</small>' : '') . '</span><span class="muted when">' . ago($line['last']) . '</span></li>';
+        }
+        $out .= '</ul></details>';
+    }
+    return $out;
+}
+
+/** @param list<array<string,mixed>> $rows pending updates of one device */
+function pendingTable(array $rows): string
+{
+    $out = '<div class="scroll"><table data-filterable><thead><tr><th>Package</th><th>Installed</th><th>Available</th><th>Waiting since</th></tr></thead><tbody>';
+    foreach ($rows as $p) {
+        $out .= '<tr><td><code>' . e($p['package_name']) . '</code>' . ((int)$p['security'] === 1 ? ' <span class="pill warn">security</span>' : '') . '</td><td>' . e($p['installed'] ?: 'new') . '</td><td>' . e($p['available']) . '</td><td>' . ago($p['first_seen_at']) . '</td></tr>';
+    }
+    return $out . '</tbody></table></div>';
+}
+
+/** When did this device last change, and can we trust the answer? */
+function updateFacts(array $d): string
+{
+    return '<dl class="facts"><div><dt>Last update</dt><dd>' . ago($d['last_upgrade_at'], 'unknown') . '</dd></div><div><dt>Last full upgrade</dt><dd>' . ago($d['last_full_upgrade_at'], 'unknown')
+        . '</dd></div><div><dt>Package lists</dt><dd>' . ago($d['index_at'], 'unknown') . '</dd></div><div><dt>Reboot</dt><dd>' . ((int)$d['reboot_required'] === 1 ? 'needed' : ($d['updates_at'] === null ? 'unknown' : 'not needed')) . '</dd></div></dl>';
 }

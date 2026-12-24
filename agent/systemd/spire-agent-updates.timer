@@ -1,0 +1,11 @@
+[Unit]
+Description=Spire agent: pending updates and containers, every hour
+
+[Timer]
+OnBootSec=2min
+OnCalendar=hourly
+RandomizedDelaySec=10min
+Unit=spire-agent@updates.service
+
+[Install]
+WantedBy=timers.target

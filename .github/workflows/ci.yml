@@ -1,16 +1,14 @@
 name: CI
 
-# The developer's own test command, on the runner: the mirror (Apache + PHP 8.5 +
-# MariaDB) built from the repo, then the same PHPUnit suite and HTTP smoke checks
-# ./test.sh runs locally. The "concrete backend" the tests need is the mirror
-# itself — ephemeral, one per run. Throwaway secrets: no real credential touches CI.
+# The same commands a developer runs: ./test.sh starts the local mirror (Apache, PHP,
+# MariaDB) and tests against it. run.sh makes up its own secrets.
 
 on:
   push:
     branches: [main]
-    paths: ['backend/**', '.github/workflows/ci.yml']
+    paths: ['backend/**', 'agent/**', '.github/workflows/ci.yml']
   pull_request:
-    paths: ['backend/**', '.github/workflows/ci.yml']
+    paths: ['backend/**', 'agent/**', '.github/workflows/ci.yml']
   workflow_dispatch:
 
 permissions:
@@ -21,38 +19,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  mirror:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning agent/bin/spire-agent agent/install.sh
+      - run: bash agent/tests/events.sh
+      - run: bash agent/tests/delivery.sh
+      - name: One version for both halves
+        run: grep -qF "VERSION = '$(cat agent/VERSION)'" backend/src/Api.php
+
+  backend:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        database: ['mariadb:10.11', 'mysql:8.4']
+    env:
+      SPIRE_DB_IMAGE: ${{ matrix.database }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Throwaway secrets.yml (random CI-only values)
-        working-directory: backend
-        run: |
-          cp secrets.yml.sample secrets.yml
-          sed -i "s#api_key: \"\"#api_key: $(openssl rand -hex 24)#" secrets.yml
-          sed -i "s#service_key: \"\"#service_key: $(openssl rand -hex 24)#" secrets.yml
-          sed -i "s#encryption_key: base64:CHANGE-ME#encryption_key: base64:$(openssl rand -base64 32 | tr -d '\n')#" secrets.yml
-
-      # The environment, printed up front: a failure is never opaque. (Run #3
-      # died with exit 255 and nothing between "healthy" and the error — the
-      # next run must say what the runner actually has.)
-      - name: Environment
-        run: |
-          php -v || echo 'no php on the runner (composer below will say so)'
-          composer -v || echo 'no composer on the runner'
-          docker --version
-          docker compose version
-          cd backend
-          docker compose config --quiet && echo 'compose config valid'
-          grep -nE 'api_key:|service_key:|encryption_key:' secrets.yml | cut -c1-100
-
-      # run.sh installs these silently; visible here so a dependency failure
-      # shows its own output instead of an exit code with no context.
-      - name: PHP dependencies
-        working-directory: backend
-        run: composer install --no-interaction
-
-      - name: Tests — full mirror, PHPUnit + HTTP smoke (the same ./test.sh as locally)
-        run: ./backend/test.sh
+      - run: ./backend/test.sh

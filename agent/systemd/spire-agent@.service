@@ -1,0 +1,34 @@
+[Unit]
+Description=Spire agent: %i
+Documentation=https://github.com/kibotu/spire
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/spire-agent %i
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle
+
+# Root, because it reads the journal, every process's sockets and the package
+# lists. It may read a lot, change almost nothing, and gain no new rights.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/spire-agent -/var/lib/apt -/var/cache/apt
+StateDirectory=spire-agent
+StateDirectoryMode=0700
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETUID CAP_SETGID CAP_SYS_PTRACE

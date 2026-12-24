@@ -22,7 +22,7 @@ CREATE TABLE {p}devices (
     KEY idx_last_seen (last_seen_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- One credential per device; only the SHA-256 of the token is stored (spec section 6).
+-- One credential per device; only the SHA-256 of the token is stored.
 CREATE TABLE {p}device_credentials (
     id INT UNSIGNED NOT NULL AUTO_INCREMENT,
     device_id INT UNSIGNED NOT NULL,
@@ -52,10 +52,10 @@ CREATE TABLE {p}sessions (
 -- Fixed one-minute windows; the hourly limit sums the last 60 (same recipe as the reference project).
 CREATE TABLE {p}rate_limits (
     bucket VARCHAR(120) NOT NULL,
-    window INT UNSIGNED NOT NULL,
+    `window` INT UNSIGNED NOT NULL,
     hits INT UNSIGNED NOT NULL DEFAULT 0,
-    PRIMARY KEY (bucket, window),
-    KEY idx_window (window)
+    PRIMARY KEY (bucket, `window`),
+    KEY idx_window (`window`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE {p}audit_log (

@@ -1,6 +1,7 @@
 {
     "name": "spire/backend",
-    "description": "Spire homelab observability backend: device ingestion API, alert evaluator and portal",
+    "description": "Spire: are my devices patched, running and showing no signs of intrusion?",
+    "license": "Apache-2.0",
     "type": "project",
     "require": {
         "php": ">=8.3",

@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# spire-agent - tells Spire how this machine is doing. Outbound HTTPS only.
+#
+#   spire-agent report    heartbeat, metrics, listening ports, access events (every minute)
+#   spire-agent updates   pending updates, last upgrade, reboot needed, containers (hourly)
+#   spire-agent scan      Trivy vulnerability scan (daily)
+#   spire-agent status    is this agent healthy? for humans
+#   spire-agent show WHAT print a report instead of sending it (heartbeat, metrics, listeners, updates)
+#
+# Settings: /etc/spire-agent/agent.conf, token: /etc/spire-agent/token (0600).
+set -uo pipefail
+
+CONF_DIR=${SPIRE_CONF_DIR:-/etc/spire-agent}
+STATE_DIR=${SPIRE_STATE_DIR:-/var/lib/spire-agent}
+LIB_DIR=${SPIRE_LIB_DIR:-/usr/local/lib/spire-agent}
+VERSION=$(cat "$LIB_DIR/VERSION" 2>/dev/null || echo unknown)
+
+SPIRE_URL=''
+DEVICE_ID=''
+SERVICES='ssh'         # units that must be running
+SPOOL_MAX=200          # undelivered event batches kept through an outage
+BATCH_MAX=250          # the server's limit per request
+# shellcheck source=/dev/null
+[ -r "$CONF_DIR/agent.conf" ] && . "$CONF_DIR/agent.conf"
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+log() { logger -t spire-agent -- "$*" 2>/dev/null; printf '%s\n' "$*" >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+iso() { [ -n "${1:-}" ] && date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+# ---- transport ----------------------------------------------------------------
+
+# post ENDPOINT FILE: prints the HTTP status, 000 when the server was not reached.
+# The token goes in through a file descriptor, never the process list.
+post() {
+  local code
+  code=$(curl -sS --max-time "${TIMEOUT:-30}" -o "$WORK/response" -w '%{http_code}' \
+    -H @<(printf 'X-Device-Token: %s\n' "$(cat "$CONF_DIR/token")") \
+    -H 'Content-Type: application/json' --data-binary @"$2" \
+    "${SPIRE_URL%/}/api/v1/$1" 2>"$WORK/curl-error") || code=000
+  printf '%s' "$code"
+}
+
+# send ENDPOINT, body on stdin: adds the envelope every report shares.
+send() {
+  jq -c --arg device "$DEVICE_ID" --arg at "$(now)" \
+    '{schema_version: 1, device_id: $device, observed_at: $at} + .' > "$WORK/body" || {
+    log "$1: could not build the report"; return 1
+  }
+  local code
+  code=$(post "$1" "$WORK/body")
+  case "$code" in
+    2*) return 0 ;;
+    000) log "$1: cannot reach ${SPIRE_URL}: $(head -c 200 "$WORK/curl-error")" ;;
+    *) log "$1: the server answered $code: $(head -c 300 "$WORK/response")" ;;
+  esac
+  return 1
+}
+
+# ---- heartbeat ------------------------------------------------------------------
+
+# "name<TAB>ok|error" for the services that must run and for every failed unit.
+# A unit that failed is reported for another hour after it recovers, so the
+# server sees the recovery instead of the unit silently disappearing.
+services() {
+  local unit seen="$STATE_DIR/failed-units" now_s
+  now_s=$(date +%s)
+  for unit in $SERVICES; do
+    printf '%s\t%s\n' "${unit%.service}" "$(systemctl is-active --quiet "$unit" && echo ok || echo error)"
+  done
+  touch "$seen" 2>/dev/null || return 0
+  systemctl list-units --state=failed --plain --no-legend 2>/dev/null | awk '$1 !~ /^spire-agent/ {print $1}' > "$WORK/failed"
+  { awk -v now="$now_s" '{print $1, now}' "$WORK/failed"; cat "$seen"; } |
+    awk -v now="$now_s" '!done[$1]++ && now - $2 < 3600' > "$WORK/seen"
+  cp "$WORK/seen" "$seen"
+  while read -r unit _; do
+    case " $SERVICES " in *" ${unit%.service} "*|*" $unit "*) continue ;; esac
+    printf '%s\t%s\n' "${unit%.service}" "$(grep -qxF "$unit" "$WORK/failed" && echo error || echo ok)"
+  done < "$WORK/seen"
+}
+
+heartbeat() {
+  # shellcheck source=/dev/null
+  services | jq -R -n \
+    --arg version "$VERSION" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
+    --arg host "$(hostname -s 2>/dev/null || cat /etc/hostname)" \
+    --arg os "$(. /etc/os-release && echo "${NAME:-Linux}")" \
+    --arg os_version "$(. /etc/os-release && echo "${VERSION_ID:-}")" \
+    --arg arch "$(uname -m)" --arg kernel "$(uname -r)" \
+    --argjson uptime "$(cut -d. -f1 /proc/uptime)" \
+    '{ agent_version: $version, boot_id: $boot,
+       host: { hostname: $host, os: $os[0:40], os_version: $os_version[0:40],
+               architecture: $arch, kernel: $kernel[0:40], uptime_seconds: $uptime },
+       services: [inputs | split("\t") | select(.[0] | test("^[A-Za-z0-9_.:@-]{1,60}$"))
+                  | { name: .[0], status: .[1] }][:50] }'
+}
+
+# ---- metrics ----------------------------------------------------------------------
+
+metrics() {
+  local a b temp zone
+  a=$(awk '/^cpu /{idle=$5+$6; t=0; for(i=2;i<=9;i++) t+=$i; print idle, t}' /proc/stat)
+  sleep 1
+  b=$(awk '/^cpu /{idle=$5+$6; t=0; for(i=2;i<=9;i++) t+=$i; print idle, t}' /proc/stat)
+  {
+    echo "$a $b" | awk '$4 > $2 {printf "cpu.util_percent %.1f\n", 100 * (1 - ($3-$1)/($4-$2))}'
+    awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{if (t) printf "mem.used_percent %.1f\n", 100*(t-a)/t}' /proc/meminfo
+    df -P / | awk 'NR==2 && $2 > 0 {printf "disk.free_percent %.1f\n", 100*$4/$2}'
+    awk '{printf "load.1m %.2f\n", $1}' /proc/loadavg
+    temp=''
+    for zone in /sys/class/thermal/thermal_zone*/temp; do
+      [ -r "$zone" ] && temp=$(cat "$zone" 2>/dev/null) && break
+    done
+    # Not every machine has a sensor, and that is not an error.
+    if [ -n "$temp" ]; then awk -v t="$temp" 'BEGIN{printf "hw.temp_celsius %.1f\n", t/1000}'; fi
+  } | jq -R -n '{metrics: [inputs | split(" ") | {name: .[0], value: (.[1] | tonumber)}]}'
+}
+
+# ---- listening ports ------------------------------------------------------------------
+
+# Loopback-only listeners are not reachable from the network and stay out.
+listeners() {
+  ss -H -tulpn 2>/dev/null | awk '
+    { proto = $1; addr = $5; port = addr; sub(/.*:/, "", port); sub(/:[^:]*$/, "", addr)
+      gsub(/[\[\]]/, "", addr); sub(/%.*/, "", addr)
+      if (addr ~ /^127\./ || addr == "::1") next
+      name = "unknown"; if (match($0, /\(\("[^"]+"/)) name = substr($0, RSTART + 3, RLENGTH - 4)
+      # Short-lived client sockets of UDP programs use random high ports.
+      if (proto == "udp" && port >= 32768) next
+      print proto "\t" port "\t" name }' | sort -u |
+    jq -R -n '{listeners: [inputs | split("\t") | {proto: .[0], port: (.[1] | tonumber), process: .[2][0:60]}][:200]}'
+}
+
+# ---- access events ----------------------------------------------------------------------
+
+collect_events() {
+  local cursor="$STATE_DIR/journal.cursor" users boot total start
+  mkdir -p "$STATE_DIR/spool"
+  users=$(getent passwd | jq -R -n '[inputs | split(":") | {(.[2]): .[0]}] | reverse | add // {}')
+  boot=$(cat /proc/sys/kernel/random/boot_id)
+  # journalctl moves the cursor as soon as it has read. Work on a copy, and keep
+  # it only when the events are safely in the spool.
+  cp "$cursor" "$WORK/cursor" 2>/dev/null
+  journalctl -b --cursor-file "$WORK/cursor" -o json --no-pager > "$WORK/journal" &&
+    jq -s -c -f "$LIB_DIR/events.jq" --arg boot "$boot" --argjson users "$users" "$WORK/journal" > "$WORK/events" || {
+    log "events: could not read the journal; trying again next time"; return 1
+  }
+  total=$(wc -l < "$WORK/events")
+  for ((start = 1; start <= total; start += BATCH_MAX)); do
+    sed -n "${start},$((start + BATCH_MAX - 1))p" "$WORK/events" |
+      jq -s -c '{events: .}' > "$STATE_DIR/spool/.new" &&
+      mv "$STATE_DIR/spool/.new" "$STATE_DIR/spool/$(printf '%s.%06d' "$EPOCHREALTIME" "$start").json" || return 1
+  done
+  cp "$WORK/cursor" "$cursor"
+}
+
+ship_events() {
+  local spool="$STATE_DIR/spool" files file code dropped
+  shopt -s nullglob
+  files=("$spool"/*.json)
+  # An outage longer than the spool loses the oldest batches. That becomes an
+  # event of its own: a gap in the evidence must not look like a quiet night.
+  if [ "${#files[@]}" -gt "$SPOOL_MAX" ]; then
+    dropped=$(( ${#files[@]} - SPOOL_MAX ))
+    rm -f "${files[@]:0:dropped}"
+    files=("${files[@]:dropped}")
+    log "events: spool full, dropped the $dropped oldest batches"
+    gap "$dropped" 'the spool overflowed during an outage'
+  fi
+  for file in "${files[@]}"; do
+    jq -c --arg device "$DEVICE_ID" --arg at "$(now)" \
+      '{schema_version: 1, device_id: $device, observed_at: $at} + .' "$file" > "$WORK/body" || { rm -f "$file"; continue; }
+    code=$(post events "$WORK/body")
+    case "$code" in
+      2*) rm -f "$file" ;;
+      400|413|422)
+        # Resending cannot fix a rejected batch, but losing it silently would be worse.
+        log "events: the server rejected a batch ($code): $(head -c 300 "$WORK/response")"
+        rm -f "$file"; gap 1 "the server rejected a batch ($code)" ;;
+      000) log "events: cannot reach ${SPIRE_URL}; ${#files[@]} batches waiting"; return 1 ;;
+      *) log "events: the server answered $code; will retry"; return 1 ;;
+    esac
+  done
+}
+
+gap() {
+  jq -n -c --arg at "$(now)" --arg id "evt-gap-$(date +%s)-$RANDOM" --argjson batches "$1" --arg reason "$2" \
+    '{events: [{event_id: $id, event_type: "agent.gap", severity: "warning", source: "spire-agent",
+                observed_at: $at, payload: {batches: $batches, reason: $reason}}]}' \
+    > "$STATE_DIR/spool/$EPOCHREALTIME.gap.json"
+}
+
+# ---- updates ------------------------------------------------------------------------------
+
+# "Nothing to update" is only true for fresh package lists. apt calls a refresh
+# that reached no mirror a success unless told otherwise, so the agent refreshes
+# them itself and records when that last really worked.
+refresh_index() {
+  local stamp="$STATE_DIR/index"
+  [ -n "$(find "$stamp" -mmin -170 2>/dev/null)" ] && return 0
+  LC_ALL=C apt-get update -qq -o APT::Update::Error-Mode=any -o DPkg::Lock::Timeout=60 \
+    >/dev/null 2>"$WORK/apt-error" && touch "$stamp" && return 0
+  log "updates: could not refresh the package lists: $(head -c 200 "$WORK/apt-error")"
+}
+
+apt_updates() {
+  local index_at upgrade_at full_at stamp file
+  refresh_index
+  index_at=$(stat -c %Y "$STATE_DIR/index" 2>/dev/null)
+  # Simulated: installs nothing. This is everything that could be installed today.
+  LC_ALL=C apt-get -s -q -o Debug::NoLocking=true full-upgrade > "$WORK/apt" 2>"$WORK/apt-error" || {
+    log "updates: apt-get failed: $(head -c 200 "$WORK/apt-error")"; return 1
+  }
+  # The newest upgrade in apt's own history, and the newest full one. A full
+  # upgrade that found nothing to do is not in there, so the job that runs it
+  # can leave a stamp: touch /var/lib/spire-agent/full-upgrade
+  # shellcheck disable=SC2045  # logrotate named these files, so there are no spaces
+  for file in $(ls -tr /var/log/apt/history.log* 2>/dev/null); do
+    case "$file" in *.gz) zcat "$file" ;; *) cat "$file" ;; esac
+  done | awk '
+    /^Start-Date:/ {date = $2 " " $3; cmd = ""}
+    /^Commandline:/ {cmd = $0}
+    /^Upgrade:/ {up = date; if (cmd ~ /(full|dist)-upgrade/) full = date}
+    END {print up; print full}' > "$WORK/history"
+  upgrade_at=$(sed -n 1p "$WORK/history"); upgrade_at=${upgrade_at:+$(date -d "$upgrade_at" +%s)}
+  full_at=$(sed -n 2p "$WORK/history"); full_at=${full_at:+$(date -d "$full_at" +%s)}
+  stamp=$(stat -c %Y "$STATE_DIR/full-upgrade" 2>/dev/null || echo 0)
+  [ "$stamp" -gt "${full_at:-0}" ] && full_at=$stamp
+  [ "${full_at:-0}" -gt "${upgrade_at:-0}" ] && upgrade_at=$full_at
+
+  # Inst openssl [3.0.1] (3.0.2 Debian-Security:13/stable-security [arm64])
+  # sed, not grep: grep fails when nothing is pending, which is the good case.
+  sed -n '/^Inst /p' "$WORK/apt" | jq -R -n \
+    --arg index "$(iso "$index_at")" --arg upgrade "$(iso "${upgrade_at:-}")" --arg full "$(iso "${full_at:-}")" \
+    '{ manager: "apt",
+       index_at: ($index | select(. != "") // null),
+       last_upgrade_at: ($upgrade | select(. != "") // null),
+       last_full_upgrade_at: ($full | select(. != "") // null),
+       packages: [inputs
+         | capture("^Inst (?<name>\\S+)(?: \\[(?<installed>[^\\]]+)\\])? \\((?<available>\\S+)(?<origin>[^\\[)]*)")
+         | { name, installed: ((.installed // "")[0:40]), available: .available[0:40],
+             security: (.origin | test("security"; "i")) }][:2000] }'
+}
+
+# A reboot is due when the distribution says so, or when a newer kernel of the
+# running flavour is installed.
+reboot_required() {
+  local running flavour newest
+  [ -e /run/reboot-required ] && { echo true; return; }
+  running=$(uname -r); flavour=$(printf '%s' "$running" | sed 's/^[0-9.]*//; s/^[-+][0-9][0-9.]*//')
+  newest=$(find /lib/modules -mindepth 1 -maxdepth 1 -name "*$flavour*" -printf '%f\n' 2>/dev/null | sort -V | tail -n 1)
+  # In a container the host's kernel has no modules here: nothing to compare.
+  if [ -n "$newest" ] && [ -d "/lib/modules/$running" ] && [ "$newest" != "$running" ]; then echo true; else echo false; fi
+}
+
+updates() {
+  if have apt-get; then apt_updates > "$WORK/updates" || return 1
+  else log "updates: no supported package manager (apt) on this machine"; return 1; fi
+  jq -c --argjson reboot "$(reboot_required)" '. + {reboot_required: $reboot}' "$WORK/updates"
+}
+
+containers() {
+  local ids
+  ids=$(docker ps -aq --no-trunc) || return 1
+  { [ -z "$ids" ] && echo '[]' || docker inspect $ids; } | jq -c '{containers: [.[] | {
+      id: .Id[0:64], name: (.Name | ltrimstr("/"))[0:120],
+      image: (.Config.Image | sub(":[^:/]*$"; ""))[0:160],
+      tag: ((.Config.Image | capture(":(?<t>[^:/]+)$").t) // "latest")[0:80],
+      digest: .Image[0:80], state: .State.Status, health: (.State.Health.Status // null | select(. != "none") // null),
+      restart_count: .RestartCount }]}'
+}
+
+# ---- vulnerability scan --------------------------------------------------------------------
+
+scan() {
+  local out="$WORK/trivy.json" status=ok
+  have trivy || { log "scan: trivy is not installed"; return 1; }
+  TRIVY_CACHE_DIR="$STATE_DIR/trivy" trivy fs --quiet --scanners vuln --format json --output "$out" / || status=error
+  # An empty or broken report must never look like "everything is fixed".
+  jq -e '(.Results | length) > 0' "$out" >/dev/null 2>&1 || { status=error; echo '{}' > "$out"; }
+  TIMEOUT=300
+  jq -c --arg id "scan-$(date +%s)" --arg status "$status" \
+    --arg scanner "$(trivy --version 2>/dev/null | awk '/^Version:/{print $2; exit}')" \
+    --arg db "$(TRIVY_CACHE_DIR="$STATE_DIR/trivy" trivy --version 2>/dev/null | awk '/UpdatedAt:/{print $2; exit}')" \
+    '{ scan_id: $id, target: "filesystem", status: $status, scanner_version: $scanner[0:30], db_version: $db[0:30],
+       findings: [.Results[]?.Vulnerabilities[]? | {
+         vulnerability_id: .VulnerabilityID, package: .PkgName, installed_version: .InstalledVersion[0:40],
+         fixed_version: ((.FixedVersion // "")[0:40]), severity: .Severity, url: .PrimaryURL }]
+         | unique_by([.vulnerability_id, .package]) }' "$out" | send trivy || return 1
+  [ "$status" = ok ]
+}
+
+# ---- commands ----------------------------------------------------------------------------------
+
+ready() {
+  [ -n "$SPIRE_URL" ] && [ -n "$DEVICE_ID" ] && [ -s "$CONF_DIR/token" ] && return 0
+  log "not configured: set SPIRE_URL and DEVICE_ID in $CONF_DIR/agent.conf and put the token in $CONF_DIR/token"
+  exit 2
+}
+
+# One failing part must not stop the others.
+report() {
+  local failed=0
+  heartbeat | send heartbeat || failed=1
+  metrics | send metrics || failed=1
+  if have ss; then listeners | send listeners || failed=1; fi
+  collect_events || failed=1
+  ship_events || failed=1
+  return "$failed"
+}
+
+status() {
+  local waiting code
+  waiting=$(find "$STATE_DIR/spool" -name '*.json' 2>/dev/null | wc -l)
+  printf 'version   %s\nserver    %s\ndevice    %s\nwaiting   %s event batches\n' "$VERSION" "$SPIRE_URL" "$DEVICE_ID" "$waiting"
+  heartbeat | jq -c --arg device "$DEVICE_ID" --arg at "$(now)" '{schema_version: 1, device_id: $device, observed_at: $at} + .' > "$WORK/body"
+  code=$(post heartbeat "$WORK/body")
+  case "$code" in
+    2*) echo 'heartbeat accepted' ;;
+    000) echo "heartbeat FAILED: cannot reach the server: $(cat "$WORK/curl-error")"; return 1 ;;
+    401) echo 'heartbeat FAILED: the server does not know this token'; return 1 ;;
+    *) echo "heartbeat FAILED ($code): $(cat "$WORK/response")"; return 1 ;;
+  esac
+}
+
+case "${1:-}" in
+  report) ready; report ;;
+  updates)
+    ready; failed=0
+    updates | send updates || failed=1
+    if have docker; then containers | send inventory || failed=1; fi
+    exit "$failed" ;;
+  scan) ready; scan ;;
+  status) ready; status ;;
+  show)
+    case "${2:-}" in
+      heartbeat|metrics|listeners|updates|containers) "$2" | jq . ;;
+      *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 64 ;;
+    esac ;;
+  version|--version) echo "$VERSION" ;;
+  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 64 ;;
+esac

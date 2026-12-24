@@ -6,9 +6,11 @@ namespace Spire\Tests;
 use PHPUnit\Framework\TestCase;
 use Spire\{Api, Config, Db, Migrator, Request};
 
-/** Runs against `spire_test` (see docker-compose.yml), reset before every test. */
+/** Runs against `spire_test` (see docker-compose.yml), emptied before every test. */
 abstract class ApiTestCase extends TestCase
 {
+    /** The schema is built once per run. A test that changes it sets this back to false. */
+    protected static bool $migrated = false;
     protected Config $config;
     protected Db $db;
     protected Api $api;
@@ -21,18 +23,25 @@ abstract class ApiTestCase extends TestCase
             ->with('production.service_key', 'test-service-key-not-a-device-token')
             ->with('production.api_key', 'test-api-key-not-a-service-key')
             ->with('security.rate_limit.enabled', false)
-            // The random maintenance piggyback rides production traffic; in the
-            // suite it raced the tests' own assertions (a piggybacked digest
-            // claimed the day mid-test). Off here, on in production.
+            // Background jobs ride on heartbeats; tests run them on purpose instead.
             ->with('app.piggyback.enabled', false);
         $this->serviceKey = (string)$this->config->get('production.service_key');
         $this->db = new Db($this->config);
         $this->db->pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
         foreach ($this->db->all('SHOW TABLES') as $row) {
-            $this->db->pdo->exec('DROP TABLE `' . reset($row) . '`');
+            $table = (string)reset($row);
+            if (!self::$migrated) {
+                $this->db->pdo->exec("DROP TABLE `$table`");
+            } elseif (!preg_match('/(migrations|alert_rules|jobs)$/', $table)) {
+                $this->db->pdo->exec("DELETE FROM `$table`");
+            }
         }
         $this->db->pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
-        (new Migrator($this->db, dirname(__DIR__) . '/migrations'))->run();
+        if (!self::$migrated) {
+            (new Migrator($this->db, dirname(__DIR__) . '/migrations'))->run();
+            self::$migrated = true;
+        }
+        $this->db->run("UPDATE {p}jobs SET ran_at = '2000-01-01'");
         $this->api = new Api($this->config, $this->db);
     }
 

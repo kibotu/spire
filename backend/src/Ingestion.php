@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Spire;
 
 /**
- * Device ingestion: the six endpoints of spec section 7. Every payload is validated strictly,
+ * Device ingestion: everything a device may tell us. Every payload is validated strictly,
  * writes are idempotent (event IDs, scan IDs, (device, observed_at) keys), and each device is
  * rate-limited. Nothing here runs anything on the device — reporting only, never remote execution.
  */
@@ -19,6 +19,9 @@ final class Ingestion
     private const MAX_PACKAGES = 2000;
     private const MAX_CONTAINERS = 200;
     private const MAX_RUNTIMES = 50;
+    private const MAX_LISTENERS = 200;
+    /** Linux hands out ports from here on by itself (net.ipv4.ip_local_port_range). */
+    private const EPHEMERAL_PORT = 32768;
     /** Real machines ship thousands of findings: one Pi reported 11,566 on 2026-12-22. */
     private const MAX_FINDINGS = 20000;
     private const MAX_PAYLOAD_BYTES = 16_384;
@@ -26,7 +29,7 @@ final class Ingestion
     private const ERROR_CATEGORIES = ['connection', 'timeout', 'http', 'auth', 'resource', 'other'];
     private const SEVERITIES = ['info', 'notice', 'warning', 'error', 'critical'];
     /** Trivy's four grades plus UNKNOWN — findings its DB cannot classify (869 of them on that same Pi).
-     *  Shown as-is; inventing a grade would be worse (spec section 5.4). */
+     *  Shown as-is; inventing a grade would be worse. */
     private const TRIVY_SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'UNKNOWN'];
 
     public function __construct(
@@ -61,12 +64,19 @@ final class Ingestion
         if ($services !== null && (!is_array($services) || count($services) > self::MAX_CHECKS)) {
             throw new HttpError(422, 'validation_failed', '"services" must be a list of at most ' . self::MAX_CHECKS . ' checks.');
         }
-        $inserted = $this->db->transaction(function () use ($deviceId, $observedAt, $identity, $services): int {
+        $uptime = $host['uptime_seconds'] ?? null;
+        if ($uptime !== null && (!is_int($uptime) || $uptime < 0 || $uptime > 3_000_000_000)) {
+            throw new HttpError(422, 'validation_failed', '"host.uptime_seconds" must be a non-negative integer.');
+        }
+        $inserted = $this->db->transaction(function () use ($deviceId, $observedAt, $identity, $services, $uptime): int {
             $inserted = $this->db->run(
                 'INSERT IGNORE INTO {p}heartbeats (device_id, observed_at, received_at, agent_version, boot_id) VALUES (?, ?, NOW(), ?, ?)',
                 [$deviceId, $observedAt, $identity['agent_version'], $identity['boot_id']],
             );
             $this->devices->touch($deviceId, $identity);
+            if ($uptime !== null) {
+                $this->db->run('UPDATE {p}devices SET booted_at = DATE_SUB(?, INTERVAL ? SECOND) WHERE id = ?', [$observedAt, $uptime, $deviceId]);
+            }
             foreach ($services ?? [] as $check) {
                 if (!is_array($check)) {
                     throw new HttpError(422, 'validation_failed', 'Every embedded service check must be an object.');
@@ -170,7 +180,7 @@ final class Ingestion
                 $image = $this->string($container['image'] ?? null, 160, 'containers.image');
                 $tag = $this->string($container['tag'] ?? null, 80, 'containers.tag');
                 $digest = $this->string($container['digest'] ?? null, 80, 'containers.digest');
-                // A floating tag never identifies the running image; the digest is what counts (spec 5.3).
+                // A floating tag never identifies the running image; the digest is what counts.
                 $this->db->run(
                     'INSERT INTO {p}container_inventory (device_id, container_id, name, image, tag, digest, state, health, restart_count, observed_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -178,6 +188,11 @@ final class Ingestion
                     [$deviceId, $id, $name, $image, $tag, $digest, $state, $health, $restarts, $observedAt,
                      $name, $image, $tag, $digest, $state, $health, $restarts, $observedAt],
                 );
+            }
+
+            // The list is complete, so a container that is not in it is gone.
+            if (isset($body['containers'])) {
+                $this->db->run('DELETE FROM {p}container_inventory WHERE device_id = ? AND observed_at < ?', [$deviceId, $observedAt]);
             }
 
             $runtimes = $body['runtimes'] ?? [];
@@ -209,6 +224,117 @@ final class Ingestion
             'containers' => count($containers),
             'runtimes' => count($runtimes),
         ]);
+    }
+
+    /** What the package manager could install right now, and when it last did. Replaces the previous report. */
+    public function updates(Request $r, array $device): Response
+    {
+        $this->rateLimit($device);
+        $body = $r->json();
+        [$deviceId, $observedAt] = $this->envelope($body, $device);
+
+        $list = $body['packages'] ?? null;
+        if (!is_array($list) || count($list) > self::MAX_PACKAGES) {
+            throw new HttpError(422, 'validation_failed', '"packages" must be a list of at most ' . self::MAX_PACKAGES . ' entries (empty when nothing is pending).');
+        }
+        $reboot = $body['reboot_required'] ?? false;
+        if (!is_bool($reboot)) {
+            throw new HttpError(422, 'validation_failed', '"reboot_required" must be true or false.');
+        }
+        $status = [
+            $this->string($body['manager'] ?? null, 20, 'manager'),
+            $this->time($body['index_at'] ?? null, 'index_at'),
+            $this->time($body['last_upgrade_at'] ?? null, 'last_upgrade_at'),
+            $this->time($body['last_full_upgrade_at'] ?? null, 'last_full_upgrade_at'),
+            $reboot ? 1 : 0,
+            $observedAt,
+        ];
+        $packages = [];
+        foreach ($list as $package) {
+            $name = is_array($package) ? ($package['name'] ?? null) : null;
+            // apt names a foreign architecture with the package: libc6:armhf.
+            if (!is_string($name) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._+:@\/-]{0,119}$/', $name)) {
+                throw new HttpError(422, 'validation_failed', '"packages.name" must be 1-120 characters of [A-Za-z0-9._+:@/-].');
+            }
+            if (!is_bool($package['security'] ?? false)) {
+                throw new HttpError(422, 'validation_failed', '"packages.security" must be true or false.');
+            }
+            $packages[$name] = [
+                $this->string($package['installed'] ?? null, 40, 'packages.installed'),
+                $this->string($package['available'] ?? null, 40, 'packages.available'),
+                ($package['security'] ?? false) ? 1 : 0,
+            ];
+        }
+
+        $this->db->transaction(function () use ($deviceId, $observedAt, $status, $packages): void {
+            $current = $this->db->one('SELECT observed_at FROM {p}update_status WHERE device_id = ? FOR UPDATE', [$deviceId]);
+            if ($current !== null && (string)$current['observed_at'] > $observedAt) {
+                return; // a late delivery must not bring back updates that are already installed
+            }
+            $this->db->run(
+                'REPLACE INTO {p}update_status (device_id, manager, index_at, last_upgrade_at, last_full_upgrade_at, reboot_required, observed_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [$deviceId, ...$status],
+            );
+            $since = array_column($this->db->all('SELECT package_name, first_seen_at FROM {p}pending_updates WHERE device_id = ?', [$deviceId]), 'first_seen_at', 'package_name');
+            $this->db->run('DELETE FROM {p}pending_updates WHERE device_id = ?', [$deviceId]);
+            foreach ($packages as $name => $row) {
+                $this->db->run(
+                    'INSERT INTO {p}pending_updates (device_id, package_name, installed, available, security, first_seen_at) VALUES (?, ?, ?, ?, ?, ?)',
+                    [$deviceId, $name, ...$row, $since[$name] ?? $observedAt],
+                );
+            }
+        });
+        return new Response(200, ['status' => 'accepted', 'packages' => count($packages)]);
+    }
+
+    /**
+     * Ports the device answers on. The first report is taken as the normal state;
+     * anything new after that waits for approval (rule unexpected_listener).
+     */
+    public function listeners(Request $r, array $device): Response
+    {
+        $this->rateLimit($device);
+        $body = $r->json();
+        [$deviceId, $observedAt] = $this->envelope($body, $device);
+
+        $list = $body['listeners'] ?? null;
+        if (!is_array($list) || count($list) > self::MAX_LISTENERS) {
+            throw new HttpError(422, 'validation_failed', '"listeners" must be a list of at most ' . self::MAX_LISTENERS . ' entries.');
+        }
+        $rows = [];
+        foreach ($list as $listener) {
+            if (!is_array($listener) || !in_array($listener['proto'] ?? null, ['tcp', 'udp'], true)) {
+                throw new HttpError(422, 'validation_failed', '"listeners.proto" must be tcp or udp.');
+            }
+            $port = $listener['port'] ?? null;
+            if (!is_int($port) || $port < 1 || $port > 65535) {
+                throw new HttpError(422, 'validation_failed', '"listeners.port" must be an integer between 1 and 65535.');
+            }
+            $rows[] = [$listener['proto'], $port, $this->string($listener['process'] ?? 'unknown', 60, 'listeners.process') ?: 'unknown'];
+        }
+
+        $this->db->transaction(function () use ($deviceId, $observedAt, $rows): void {
+            $known = $this->db->all('SELECT proto, port, process FROM {p}listeners WHERE device_id = ? AND approved_at IS NOT NULL FOR UPDATE', [$deviceId]);
+            $first = $known === [] && $this->db->one('SELECT port FROM {p}listeners WHERE device_id = ? LIMIT 1', [$deviceId]) === null;
+            // Some services pick a random high port at every start. Once one of
+            // those is approved, the next number is the same service, not news.
+            $roaming = [];
+            foreach ($known as $row) {
+                if ((int)$row['port'] >= self::EPHEMERAL_PORT) {
+                    $roaming[$row['proto'] . '|' . $row['process']] = true;
+                }
+            }
+            foreach ($rows as [$proto, $port, $process]) {
+                $fine = $first || ($port >= self::EPHEMERAL_PORT && isset($roaming["$proto|$process"]));
+                $this->db->run(
+                    'INSERT INTO {p}listeners (device_id, proto, port, process, first_seen_at, last_seen_at, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE last_seen_at = GREATEST(last_seen_at, VALUES(last_seen_at))',
+                    [$deviceId, $proto, $port, $process, $observedAt, $observedAt, $fine ? $observedAt : null],
+                );
+            }
+        });
+        return new Response(200, ['status' => 'accepted', 'listeners' => count($rows)]);
     }
 
     public function serviceChecks(Request $r, array $device): Response
@@ -346,7 +472,7 @@ final class Ingestion
             if (!in_array($severity, self::TRIVY_SEVERITIES, true)) {
                 throw new HttpError(422, 'validation_failed', '"severity" must be LOW, MEDIUM, HIGH or CRITICAL.');
             }
-            // Never invent a fixed version when the scanner reports none (spec 5.4).
+            // Never invent a fixed version when the scanner reports none.
             $installed = $this->string($finding['installed_version'] ?? null, 40, 'installed_version');
             $fixed = $this->string($finding['fixed_version'] ?? null, 40, 'fixed_version');
             $aliases = $finding['aliases'] ?? null;
@@ -406,7 +532,7 @@ final class Ingestion
 
             $this->insertFindings($deviceId, $target, $scanPk, $observedAt, $rows);
 
-            // Only a successful, comparable scan may resolve findings (spec 5.4): failed or partial
+            // Only a successful, comparable scan may resolve findings: failed or partial
             // scans, and other targets, leave every open finding alone.
             $resolved = 0;
             if ($status === 'ok') {
@@ -421,8 +547,8 @@ final class Ingestion
     }
 
     /**
-     * Batch-upsert findings (status open) for the scan being applied; a replay keeps
-     * first_seen_at and reopens a finding that reappeared under its own scan.
+     * Batch-upsert findings (status open) for the scan being applied. A finding that was
+     * open before keeps its first_seen_at; one that comes back after being fixed starts over.
      * @param list<array{0:string,1:?string,2:string,3:string,4:string,5:string,6:float|int|null,7:string}> $rows
      */
     private function insertFindings(int $deviceId, string $target, int $scanPk, string $observedAt, array $rows): void
@@ -439,7 +565,11 @@ final class Ingestion
                 'INSERT INTO {p}trivy_findings (device_id, target, scan_id, vulnerability_id, aliases, package_name,
                     installed_version, fixed_version, severity, cvss, url, first_seen_at, last_seen_at, status)
                  VALUES ' . implode(', ', $values) . '
-                 ON DUPLICATE KEY UPDATE last_seen_at = VALUES(last_seen_at), status = \'open\', resolved_at = NULL',
+                 ON DUPLICATE KEY UPDATE
+                    first_seen_at = IF(status = \'resolved\', VALUES(first_seen_at), first_seen_at),
+                    scan_id = VALUES(scan_id), aliases = VALUES(aliases), installed_version = VALUES(installed_version),
+                    fixed_version = VALUES(fixed_version), severity = VALUES(severity), cvss = VALUES(cvss), url = VALUES(url),
+                    last_seen_at = VALUES(last_seen_at), status = \'open\', resolved_at = NULL',
                 $params,
             );
         }
@@ -466,7 +596,7 @@ final class Ingestion
         if ($ts === false) {
             throw new HttpError(422, 'invalid_timestamp', '"observed_at" is not a valid timestamp.');
         }
-        // Queued reports may be hours old (spec 3: the agent forwards after an outage) — accepted,
+        // Queued reports may be hours old — accepted,
         // receipt time is stored beside the observation. Only far-future stamps are refused.
         if ($ts > time() + self::MAX_FUTURE_SKEW) {
             throw new HttpError(422, 'clock_skew', '"observed_at" is too far in the future.');
@@ -474,7 +604,7 @@ final class Ingestion
         return [(int)$device['id'], gmdate('Y-m-d H:i:s', $ts)];
     }
 
-    /** Fixed one-minute windows per device; generous defaults (spec 6: rate limits are not optional). */
+    /** Fixed one-minute windows per device; generous defaults. */
     private function rateLimit(array $device, ?int $now = null): void
     {
         $minute = intdiv($now ?? time(), 60);
@@ -482,19 +612,19 @@ final class Ingestion
         // hits seeded to 1 on insert - the ON DUPLICATE branch only increments,
         // and a 0 would make the first request of a window free (cap+1 leak).
         $this->db->run(
-            'INSERT INTO {p}rate_limits (bucket, window, hits) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE hits = hits + 1',
+            'INSERT INTO {p}rate_limits (bucket, `window`, hits) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE hits = hits + 1',
             [$bucket, $minute],
         );
         $row = $this->db->one(
-            'SELECT SUM(hits) AS hour, SUM(CASE WHEN window = ? THEN hits ELSE 0 END) AS cur
-             FROM {p}rate_limits WHERE bucket = ? AND window > ?',
+            'SELECT SUM(hits) AS hour, SUM(CASE WHEN `window` = ? THEN hits ELSE 0 END) AS cur
+             FROM {p}rate_limits WHERE bucket = ? AND `window` > ?',
             [$minute, $bucket, $minute - 60],
         );
         if ((int)$row['cur'] > $this->perMinute || (int)$row['hour'] > $this->perHour) {
             throw new HttpError(429, 'rate_limited', 'Too many reports from this device.', ['Retry-After' => (string)(60 - ($now ?? time()) % 60)]);
         }
         if (random_int(1, 100) === 1) {
-            $this->db->run('DELETE FROM {p}rate_limits WHERE window < ?', [$minute - 60]);
+            $this->db->run('DELETE FROM {p}rate_limits WHERE `window` < ?', [$minute - 60]);
         }
     }
 
@@ -538,6 +668,19 @@ final class Ingestion
             throw new HttpError(422, 'validation_failed', "\"$field\" is too long (max $max characters).");
         }
         return $v;
+    }
+
+    /** An optional moment in the past: null stays null, because "never" and "unknown" are answers, too. */
+    private function time(mixed $v, string $field): ?string
+    {
+        if ($v === null) {
+            return null;
+        }
+        $ts = is_string($v) && $v !== '' ? strtotime($v) : false;
+        if ($ts === false || $ts > time() + self::MAX_FUTURE_SKEW) {
+            throw new HttpError(422, 'invalid_timestamp', "\"$field\" must be a past ISO 8601 timestamp or null.");
+        }
+        return gmdate('Y-m-d H:i:s', $ts);
     }
 
     private function checkStatus(mixed $v): string

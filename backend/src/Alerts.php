@@ -4,28 +4,53 @@ declare(strict_types=1);
 namespace Spire;
 
 /**
- * The central alert evaluator (spec section 10): one open alert per rule+device(+service),
- * recovery hysteresis, and a delivery record for every notification attempt — the record exists
- * even when email delivery does not. Run from cron (bin/evaluate-alerts.php); API traffic
- * piggybacks a rare evaluation where hosting has no cron.
+ * Decides what deserves your attention. Two kinds of alert:
+ *
+ *  - State (a silent device, a failed service, a full disk) opens when the state is
+ *    bad and closes by itself when it is good again.
+ *  - Security (an unknown login, a refused sudo, a new port) opens on evidence and
+ *    closes only when a person acknowledges it. More of the same activity never
+ *    closes it: an intruder's second login must not clear the first.
+ *
+ * Every device's heartbeat triggers an evaluation, at most once a minute (Api::handle).
  */
 final class Alerts
 {
-    /** Spec 5.1: three missed 60-second intervals. */
+    /** Three missed one-minute heartbeats. */
     public const STALE_AFTER = 180;
-    /** Spec 10: two consecutive failures before an alert. */
     public const FAILURES_BEFORE_ALERT = 2;
-    /** Spec 5.1: recovery after two consecutive successes. */
     public const RECOVERY_SUCCESSES = 2;
-    /** How many recent checks are inspected per service when counting consecutive results. */
     private const CHECK_WINDOW = 15;
-    /** Spec 10: bounded retry — an open alert whose mail never landed gets five attempts. */
+    /** An alert whose mail never landed gets five attempts, further and further apart. */
     private const MAX_ATTEMPTS = 5;
+    /** Evidence older than this was looked at by an earlier evaluation. */
+    private const EVIDENCE_WINDOW = 86_400;
 
-    public function __construct(private readonly Db $db, private readonly Mailer $mailer, private readonly Config $config) {}
+    /**
+     * What each rule is called, what to do about it, and whether a person has to close it.
+     * @var array<string, array{title: string, advice: string, security: bool}>
+     */
+    public const RULES = [
+        'device_unreachable' => ['title' => 'Device is silent', 'advice' => 'Check its power and network. If it is up, run "spire-agent status" on it.', 'security' => false],
+        'service_down' => ['title' => 'Service is down', 'advice' => 'Look at "systemctl status" and "journalctl -u" for this unit.', 'security' => false],
+        'disk_space' => ['title' => 'Disk is nearly full', 'advice' => 'Find the big ones with "du -xh / | sort -h | tail -30".', 'security' => false],
+        'cpu_high' => ['title' => 'Processor is busy', 'advice' => 'See what is running with "top".', 'security' => false],
+        'temperature_high' => ['title' => 'Running hot', 'advice' => 'Check the airflow and the fan.', 'security' => false],
+        'evidence_gap' => ['title' => 'Part of the access log is missing', 'advice' => 'Usually a long outage. The device still has the full log: "journalctl --since".', 'security' => true],
+        'ssh_brute_force' => ['title' => 'Someone is guessing passwords', 'advice' => 'Key-only ssh makes this harmless. If this device should not be reachable from there, close the port.', 'security' => false],
+        'unknown_ssh_login' => ['title' => 'Login from a new address', 'advice' => 'Was that you? If not, take the device off the network and replace its keys.', 'security' => true],
+        'login_after_failures' => ['title' => 'Login after many failed attempts', 'advice' => 'This is what a guessed password looks like. If it was not you, take the device off the network now.', 'security' => true],
+        'new_sudo_user' => ['title' => 'Someone used sudo for the first time', 'advice' => 'Should this account have admin rights? If not, remove it from the sudo group.', 'security' => true],
+        'sudo_denied' => ['title' => 'Refused admin rights', 'advice' => 'An account without the right to do so tried to become root. Ask its owner, or lock it.', 'security' => true],
+        'account_change' => ['title' => 'Accounts or admin groups changed', 'advice' => 'Did you set this up? If not, treat the device as compromised.', 'security' => true],
+        'forged_log' => ['title' => 'Someone forged a log entry', 'advice' => 'A program pretended to be ssh or sudo. There is rarely an innocent reason for that.', 'security' => true],
+        'unexpected_listener' => ['title' => 'New open port', 'advice' => 'Did you install something? If not, find the program with "sudo ss -tulpn".', 'security' => true],
+    ];
 
     private int $openedCount = 0;
     private int $resolvedCount = 0;
+
+    public function __construct(private readonly Db $db, private readonly Mailer $mailer, private readonly Config $config) {}
 
     /** @return array{opened:int,resolved:int} */
     public function evaluate(?int $now = null): array
@@ -34,594 +59,481 @@ final class Alerts
         $this->openedCount = 0;
         $this->resolvedCount = 0;
         $rules = [
-            fn() => $this->deviceUnreachable($now),
-            fn() => $this->serviceDown($now),
-            fn() => $this->sshBruteForce($now),
-            fn() => $this->unknownLogin($now),
-            fn() => $this->diskSpace($now),
-            fn() => $this->cpuHigh($now),
-            fn() => $this->temperatureHigh($now),
-            fn() => $this->vulnerabilityRule('critical_vulnerability', 'CRITICAL', $now),
-            fn() => $this->vulnerabilityRule('high_vulnerability', 'HIGH', $now),
-            fn() => $this->retryUndelivered($now),
+            'device_unreachable' => $this->deviceUnreachable(...),
+            'service_down' => $this->serviceDown(...),
+            'disk_space' => $this->diskSpace(...),
+            'cpu_high' => $this->cpuHigh(...),
+            'temperature_high' => $this->temperatureHigh(...),
+            'ssh_brute_force' => $this->sshBruteForce(...),
+            'unknown_ssh_login' => $this->unknownLogin(...),
+            'login_after_failures' => $this->loginAfterFailures(...),
+            'new_sudo_user' => $this->newSudoUser(...),
+            'sudo_denied' => $this->sudoDenied(...),
+            'account_change' => $this->accountChange(...),
+            'forged_log' => $this->forgedLog(...),
+            'unexpected_listener' => $this->unexpectedListener(...),
+            'evidence_gap' => $this->evidenceGap(...),
         ];
-        foreach ($rules as $rule) {
-            // One broken rule must not silence every later rule and retry.
-            try {
-                $rule();
-            } catch (\Throwable $e) {
-                error_log((string)$e);
+        $enabled = array_column($this->db->all('SELECT id, name FROM {p}alert_rules WHERE enabled = 1'), 'id', 'name');
+        foreach ($rules as $name => $rule) {
+            if (!isset($enabled[$name])) {
+                continue;
             }
+            // One broken rule must not silence the others.
+            try {
+                $rule((int)$enabled[$name], $now);
+            } catch (\Throwable $e) {
+                error_log("alert rule $name: $e");
+            }
+        }
+        try {
+            $this->retryUndelivered($now);
+        } catch (\Throwable $e) {
+            error_log((string)$e);
         }
         return ['opened' => $this->openedCount, 'resolved' => $this->resolvedCount];
     }
 
-    /** Device unreachable: seen before, quiet past the stale threshold, no open alert yet. */
-    private function deviceUnreachable(int $now): void
+    /**
+     * "I know about this." Closes a security alert for good and remembers the answer:
+     * the same address, user or port is familiar from now on.
+     */
+    public function acknowledge(int $alertId, ?int $now = null): bool
     {
-        $rule = $this->db->one("SELECT id FROM {p}alert_rules WHERE name = 'device_unreachable' AND enabled = 1");
-        if ($rule === null) {
-            return;
+        $now ??= time();
+        $alert = $this->db->one(
+            "SELECT a.device_id, a.service_name, r.name AS rule FROM {p}alerts a JOIN {p}alert_rules r ON r.id = a.rule_id
+             WHERE a.id = ? AND a.status = 'open'",
+            [$alertId],
+        );
+        if ($alert === null) {
+            return false;
         }
-        $ruleId = (int)$rule['id'];
+        if (!(self::RULES[$alert['rule']]['security'] ?? false)) {
+            throw new HttpError(409, 'not_acknowledgeable', 'This alert closes by itself once the problem is gone.');
+        }
+        return $this->db->transaction(function () use ($alertId, $alert, $now): bool {
+            if ($alert['rule'] === 'unexpected_listener') {
+                $this->db->run(
+                    'UPDATE {p}listeners SET approved_at = FROM_UNIXTIME(?)
+                     WHERE device_id = ? AND approved_at IS NULL AND ' . self::LISTENER_KEY . ' = ?',
+                    [$now, (int)$alert['device_id'], $alert['service_name']],
+                );
+            }
+            return $this->db->run(
+                "UPDATE {p}alerts SET status = 'resolved', resolved_at = FROM_UNIXTIME(?), acknowledged_at = FROM_UNIXTIME(?)
+                 WHERE id = ? AND status = 'open'",
+                [$now, $now, $alertId],
+            ) === 1;
+        });
+    }
+
+    // ---- state ------------------------------------------------------------------------
+
+    private function deviceUnreachable(int $ruleId, int $now): void
+    {
         $stale = $this->db->all(
-            'SELECT id, device_key, last_seen_at FROM {p}devices
-             WHERE enabled = 1 AND last_seen_at IS NOT NULL AND last_seen_at < FROM_UNIXTIME(?)',
+            'SELECT id, last_seen_at FROM {p}devices WHERE enabled = 1 AND last_seen_at < FROM_UNIXTIME(?)',
             [$now - self::STALE_AFTER],
         );
         foreach ($stale as $device) {
-            if (!$this->hasOpen($ruleId, (int)$device['id'], '')) {
-                if ($this->open($ruleId, (int)$device['id'], '', 'no heartbeat since ' . $device['last_seen_at'] . ' (stale after ' . self::STALE_AFTER . 's)', $now)) {
-                    $this->openedCount++;
-                }
-            }
+            $this->open($ruleId, (int)$device['id'], '', 'no heartbeat since ' . $device['last_seen_at'] . ' UTC', $now);
         }
-        // Recovery: two heartbeats received after the alert opened (spec 5.1 hysteresis).
-        $open = $this->db->all(
-            "SELECT id, device_id, opened_at FROM {p}alerts WHERE rule_id = ? AND status = 'open' AND service_name = ''",
-            [$ruleId],
-        );
-        foreach ($open as $alert) {
+        // One lucky packet is not a recovery: wait for two.
+        foreach ($this->openAlerts($ruleId) as $alert) {
             $fresh = (int)$this->db->one(
                 'SELECT COUNT(*) n FROM {p}heartbeats WHERE device_id = ? AND received_at > ?',
                 [(int)$alert['device_id'], $alert['opened_at']],
             )['n'];
-            if ($fresh >= self::RECOVERY_SUCCESSES && $this->resolve((int)$alert['id'], $now)) {
-                $this->resolvedCount++;
+            if ($fresh >= self::RECOVERY_SUCCESSES) {
+                $this->resolve((int)$alert['id'], $now);
             }
         }
     }
 
-    /** Service down: the newest consecutive checks of one (device, service) failed. */
-    private function serviceDown(int $now): void
+    private function serviceDown(int $ruleId, int $now): void
     {
-        $rule = $this->db->one("SELECT id FROM {p}alert_rules WHERE name = 'service_down' AND enabled = 1");
-        if ($rule === null) {
-            return;
-        }
-        $ruleId = (int)$rule['id'];
-        // Newest first, grouped by (device, service); at most CHECK_WINDOW rows per pair are kept.
+        // Newest first; the leading run of failures is what counts.
         $rows = $this->db->all(
             'SELECT device_id, service_name, status FROM {p}service_checks
-             WHERE received_at > FROM_UNIXTIME(?)
-             ORDER BY device_id, service_name, id DESC',
+             WHERE received_at > FROM_UNIXTIME(?) ORDER BY id DESC',
             [$now - 1800],
         );
         $tails = [];
         foreach ($rows as $row) {
-            $pair = $row['device_id'] . '|' . $row['service_name'];
-            $tails[$pair] ??= [];
-            if (count($tails[$pair]) < self::CHECK_WINDOW) {
-                $tails[$pair][] = $row['status'];
+            $tail = &$tails[(int)$row['device_id']][(string)$row['service_name']];
+            if (count($tail ?? []) < self::CHECK_WINDOW) {
+                $tail[] = $row['status'];
             }
+            unset($tail);
         }
-        foreach ($tails as $pair => $statuses) {
-            [$deviceId, $service] = explode('|', $pair, 2);
-            $failures = 0;
-            foreach ($statuses as $status) {
-                if ($status === 'error') {
-                    $failures++;
-                } else {
-                    break;
-                }
-            }
-            if ($failures >= self::FAILURES_BEFORE_ALERT && !$this->hasOpen($ruleId, (int)$deviceId, $service)) {
-                if ($this->open($ruleId, (int)$deviceId, $service, "service '$service' failed $failures consecutive checks", $now)) {
-                    $this->openedCount++;
+        foreach ($tails as $deviceId => $services) {
+            foreach ($services as $service => $statuses) {
+                $firstOk = array_search('ok', $statuses, true);
+                $failures = $firstOk === false ? count($statuses) : $firstOk;
+                if ($failures >= self::FAILURES_BEFORE_ALERT) {
+                    $this->open($ruleId, $deviceId, (string)$service, "$service is not running", $now);
                 }
             }
         }
-        // Recovery: the RECOVERY_SUCCESSES newest checks of that service are all ok.
-        $open = $this->db->all(
-            "SELECT id, device_id, service_name FROM {p}alerts WHERE rule_id = ? AND status = 'open' AND service_name <> ''",
-            [$ruleId],
+        foreach ($this->openAlerts($ruleId) as $alert) {
+            $tail = $tails[(int)$alert['device_id']][(string)$alert['service_name']] ?? null;
+            if ($tail !== null && array_slice($tail, 0, self::RECOVERY_SUCCESSES) === array_fill(0, self::RECOVERY_SUCCESSES, 'ok')) {
+                $this->resolve((int)$alert['id'], $now);
+            } elseif ($tail === null && isset($tails[(int)$alert['device_id']])) {
+                // The device still reports, but not this service: it is no longer watched.
+                $this->resolve((int)$alert['id'], $now, false);
+            }
+        }
+    }
+
+    private function diskSpace(int $ruleId, int $now): void
+    {
+        $warn = (int)$this->config->get('alerts.disk_free_warning_percent', 15);
+        foreach ($this->latestMetric('disk.free_percent', $now) as $deviceId => $free) {
+            $this->state($ruleId, $deviceId, $free < $warn, sprintf('%.1f%% free, the limit is %d%%', $free, $warn), $now);
+        }
+    }
+
+    /** The mean over the whole window: a short spike is what a processor is for. */
+    private function cpuHigh(int $ruleId, int $now): void
+    {
+        $limit = (int)$this->config->get('alerts.cpu_percent', 90);
+        $seconds = (int)$this->config->get('alerts.cpu_duration_seconds', 300);
+        $rows = $this->db->all(
+            "SELECT device_id, AVG(value) AS mean FROM {p}metric_samples
+             WHERE metric_name = 'cpu.util_percent' AND observed_at > FROM_UNIXTIME(?) GROUP BY device_id",
+            [$now - $seconds],
         );
-        foreach ($open as $alert) {
-            $recent = $this->db->all(
-                'SELECT status FROM {p}service_checks WHERE device_id = ? AND service_name = ? ORDER BY id DESC LIMIT ' . self::RECOVERY_SUCCESSES,
-                [(int)$alert['device_id'], $alert['service_name']],
-            );
-            $ok = 0;
-            foreach ($recent as $row) {
-                if ($row['status'] === 'ok') {
-                    $ok++;
-                }
-            }
-            if (count($recent) === self::RECOVERY_SUCCESSES && $ok === self::RECOVERY_SUCCESSES && $this->resolve((int)$alert['id'], $now)) {
-                $this->resolvedCount++;
-            }
+        foreach ($rows as $row) {
+            $this->state($ruleId, (int)$row['device_id'], $row['mean'] > $limit, sprintf('%.0f%% busy for %d minutes', $row['mean'], intdiv($seconds, 60)), $now);
         }
     }
 
-    private function hasOpen(int $ruleId, int $deviceId, string $service): bool
+    private function temperatureHigh(int $ruleId, int $now): void
     {
-        return $this->db->one(
-            "SELECT id FROM {p}alerts WHERE rule_id = ? AND device_id = ? AND service_name = ? AND status = 'open'",
-            [$ruleId, $deviceId, mb_substr($service, 0, 60)],
-        ) !== null;
+        $default = (int)$this->config->get('alerts.temperature_celsius', 70);
+        $keys = array_column($this->db->all('SELECT id, device_key FROM {p}devices'), 'device_key', 'id');
+        foreach ($this->latestMetric('hw.temp_celsius', $now) as $deviceId => $temp) {
+            $limit = (int)$this->config->get('alerts.temperature.devices.' . ($keys[$deviceId] ?? ''), $default);
+            $this->state($ruleId, $deviceId, $temp > $limit, sprintf('%.1f°C, the limit is %d°C', $temp, $limit), $now);
+        }
     }
 
-    /** Has this rule already alerted on this entity — open or resolved? */
-    private function hasAlerted(int $ruleId, int $deviceId, string $service): bool
+    /** Over when the source has been quiet for a whole window. */
+    private function sshBruteForce(int $ruleId, int $now): void
     {
-        return $this->db->one(
-            "SELECT id FROM {p}alerts WHERE rule_id = ? AND device_id = ? AND service_name = ?",
-            [$ruleId, $deviceId, mb_substr($service, 0, 60)],
-        ) !== null;
-    }
-
-    private function open(int $ruleId, int $deviceId, string $service, string $detail, int $now): bool
-    {
-        $service = mb_substr($service, 0, 60);
-        $detail = mb_substr($detail, 0, 240);
-        $inserted = $this->db->run(
-            "INSERT IGNORE INTO {p}alerts (rule_id, device_id, service_name, status, detail, opened_at)
-             VALUES (?, ?, ?, 'open', ?, FROM_UNIXTIME(?))",
-            [$ruleId, $deviceId, $service, $detail, $now],
+        $failures = (int)$this->config->get('alerts.ssh_brute_force_failures', 5);
+        $window = (int)$this->config->get('alerts.ssh_brute_force_window_seconds', 600);
+        $rows = $this->db->all(
+            "SELECT device_id, src_ip, COUNT(*) AS n FROM {p}security_events
+             WHERE event_type = 'ssh.login_failed' AND observed_at > FROM_UNIXTIME(?) AND src_ip IS NOT NULL
+             GROUP BY device_id, src_ip",
+            [$now - $window],
         );
-        if ($inserted === 0) {
-            return false; // another evaluator opened this alert first
+        $active = [];
+        foreach ($rows as $row) {
+            $active[$row['device_id'] . '|' . $row['src_ip']] = true;
+            if ((int)$row['n'] >= $failures && self::isAddress($row['src_ip'])) {
+                $this->open($ruleId, (int)$row['device_id'], (string)$row['src_ip'], $row['n'] . ' failed logins from ' . $row['src_ip'] . ' in ' . intdiv($window, 60) . ' minutes', $now);
+            }
         }
-        $alertId = $this->db->lastId();
-        // Spec 10: one notification on the transition to active, and the record
-        // of it exists even when delivery fails.
-        [$subject, $text, $html] = $this->compose($ruleId, $deviceId, $service, $detail, $now, false);
-        $this->deliver($alertId, $subject, $text, $html, $now);
-        return true;
+        foreach ($this->openAlerts($ruleId) as $alert) {
+            if (!isset($active[$alert['device_id'] . '|' . $alert['service_name']])) {
+                $this->resolve((int)$alert['id'], $now, false);
+            }
+        }
+    }
+
+    // ---- security -----------------------------------------------------------------------
+
+    /** SQL on e: a login right after many failures from the same address. Shared with Activity. */
+    public static function guessedLogin(Config $config): string
+    {
+        return "(e.event_type = 'ssh.login_success' AND (
+                 SELECT COUNT(*) FROM {p}security_events f
+                 WHERE f.device_id = e.device_id AND f.event_type = 'ssh.login_failed' AND f.src_ip = e.src_ip
+                   AND f.observed_at BETWEEN DATE_SUB(e.observed_at, INTERVAL 1 HOUR) AND e.observed_at) >= " . (int)$config->get('alerts.ssh_brute_force_failures', 5) . ')';
     }
 
     /**
-     * Close an open alert. $notify false closes it without a recovery mail —
-     * used for the one-time migration close of alerts opened before
-     * fix-gating; every other recovery notifies (spec 10).
+     * SQL on e and d: the first login from this address. Only earlier *successes* make an address
+     * familiar, and root counts on its own: a known laptop is still news when it logs in as root.
      */
-    private function resolve(int $alertId, int $now, bool $notify = true): bool
+    public const NEW_ADDRESS = "(e.event_type = 'ssh.login_success' AND " . self::NOT_BASELINE . "
+             AND NOT EXISTS (
+                 SELECT 1 FROM {p}security_events p
+                 WHERE p.device_id = e.device_id AND p.event_type = 'ssh.login_success' AND p.src_ip = e.src_ip
+                   AND (e.actor <> 'root' OR p.actor = 'root')
+                   AND (p.observed_at < e.observed_at OR (p.observed_at = e.observed_at AND p.id < e.id))))";
+
+    private function unknownLogin(int $ruleId, int $now): void
+    {
+        // A guessed login has its own, louder alert. One break-in, one thing to do.
+        $this->evidence(
+            $ruleId,
+            $now,
+            self::NEW_ADDRESS . ' AND NOT ' . self::guessedLogin($this->config),
+            "IF(e.actor = 'root', CONCAT('root@', e.src_ip), e.src_ip)",
+            static fn(array $e): ?string => self::isAddress($e['src_ip'])
+                ? "{$e['actor']} logged in from {$e['src_ip']}, never seen on this device before" : null,
+        );
+    }
+
+    private function loginAfterFailures(int $ruleId, int $now): void
+    {
+        $failures = (int)$this->config->get('alerts.ssh_brute_force_failures', 5);
+        $this->evidence(
+            $ruleId,
+            $now,
+            self::guessedLogin($this->config),
+            'e.src_ip',
+            static fn(array $e): ?string => self::isAddress($e['src_ip'])
+                ? "{$e['actor']} got in from {$e['src_ip']} after at least $failures failed attempts" : null,
+        );
+    }
+
+    private function newSudoUser(int $ruleId, int $now): void
+    {
+        $this->evidence(
+            $ruleId,
+            $now,
+            "e.event_type = 'sudo.command' AND e.actor <> 'root' AND " . self::NOT_BASELINE . "
+             AND NOT EXISTS (
+                 SELECT 1 FROM {p}security_events p
+                 WHERE p.device_id = e.device_id AND p.event_type = 'sudo.command' AND p.actor = e.actor
+                   AND (p.observed_at < e.observed_at OR (p.observed_at = e.observed_at AND p.id < e.id)))",
+            'e.actor',
+            static fn(array $e): string => "{$e['actor']} ran " . self::command($e),
+        );
+    }
+
+    /** Not in sudoers, or three wrong passwords in a row. One typo is just a typo. */
+    private function sudoDenied(int $ruleId, int $now): void
+    {
+        $this->evidence(
+            $ruleId,
+            $now,
+            "((e.event_type = 'sudo.denied' AND e.severity = 'critical')
+              OR (e.event_type = 'sudo.login_failed' AND JSON_VALUE(e.payload, '\$.attempts') >= 3))",
+            'e.actor',
+            static fn(array $e): string => "{$e['actor']} tried to run " . self::command($e)
+                . ($e['event_type'] === 'sudo.denied' ? ' (not allowed to use sudo)' : ' (three wrong passwords)'),
+        );
+    }
+
+    private function accountChange(int $ruleId, int $now): void
+    {
+        $this->evidence(
+            $ruleId,
+            $now,
+            "((e.event_type = 'account.created' AND e.severity IN ('warning', 'critical'))
+              OR (e.event_type = 'account.group_added' AND e.severity = 'critical'))",
+            'e.actor',
+            static fn(array $e): string => $e['event_type'] === 'account.created'
+                ? "new account {$e['actor']}" . (($e['payload']['uid'] ?? '') === '0' ? ' with full root rights (UID 0)' : '')
+                : "{$e['actor']} joined the group " . ($e['payload']['group'] ?? '?'),
+        );
+    }
+
+    private function forgedLog(int $ruleId, int $now): void
+    {
+        $this->evidence($ruleId, $now, "e.event_type = 'log.spoofed'", 'e.actor',
+            static fn(array $e): string => "{$e['actor']} wrote a line that pretends to be " . ($e['payload']['claims'] ?? 'a system service'));
+    }
+
+    private function evidenceGap(int $ruleId, int $now): void
+    {
+        $this->evidence($ruleId, $now, "e.event_type = 'agent.gap'", "''",
+            static fn(array $e): string => 'lost ' . ($e['payload']['batches'] ?? 'some') . ' batches: ' . ($e['payload']['reason'] ?? 'unknown reason'));
+    }
+
+    /** The alert key of a listener, "tcp/8080 nginx". */
+    private const LISTENER_KEY = "LEFT(CONCAT(proto, '/', port, ' ', process), 60)";
+
+    private function unexpectedListener(int $ruleId, int $now): void
+    {
+        $rows = $this->db->all('SELECT device_id, proto, port, process, ' . self::LISTENER_KEY . ' AS subject FROM {p}listeners WHERE approved_at IS NULL');
+        foreach ($rows as $row) {
+            $this->open($ruleId, (int)$row['device_id'], (string)$row['subject'], "{$row['process']} now answers on {$row['proto']} port {$row['port']}", $now);
+        }
+    }
+
+    // ---- the machinery --------------------------------------------------------------------
+
+    /** What happens in a device's first hour is you setting it up, and becomes its normal state. */
+    private const NOT_BASELINE = '(d.first_seen_at IS NULL OR e.observed_at > DATE_ADD(d.first_seen_at, INTERVAL 1 HOUR))';
+
+    /**
+     * Opens one alert per device and subject for recent events that match, unless one is
+     * open already or a person has closed one since the event arrived.
+     * @param string $where trusted SQL on e (event) and d (device); never contains input
+     * @param string $subject trusted SQL for who or what the alert is about
+     * @param callable(array<string,mixed>): ?string $describe null skips the event
+     */
+    private function evidence(int $ruleId, int $now, string $where, string $subject, callable $describe): void
+    {
+        $rows = $this->db->all(
+            "SELECT e.device_id, e.event_type, COALESCE(e.actor, '?') AS actor, e.src_ip, e.payload, LEFT(COALESCE($subject, ''), 60) AS subject
+             FROM {p}security_events e
+             JOIN {p}devices d ON d.id = e.device_id AND d.enabled = 1
+             WHERE e.received_at > FROM_UNIXTIME(?) AND $where
+               AND NOT EXISTS (
+                   SELECT 1 FROM {p}alerts a
+                   WHERE a.rule_id = ? AND a.device_id = e.device_id AND a.service_name = LEFT(COALESCE($subject, ''), 60)
+                     AND (a.status = 'open' OR a.resolved_at >= e.received_at))
+             ORDER BY e.id LIMIT 200",
+            [$now - self::EVIDENCE_WINDOW, $ruleId],
+        );
+        foreach ($rows as $row) {
+            $row['payload'] = json_decode((string)$row['payload'], true) ?: [];
+            $detail = $describe($row);
+            if ($detail !== null) {
+                $this->open($ruleId, (int)$row['device_id'], (string)$row['subject'], $detail, $now);
+            }
+        }
+    }
+
+    private static function command(array $event): string
+    {
+        return '"' . mb_strimwidth((string)($event['payload']['command'] ?? 'a command'), 0, 120, '…') . '"';
+    }
+
+    /** Payload text never becomes an alert subject unless it really is an address. */
+    private static function isAddress(mixed $v): bool
+    {
+        return filter_var($v, FILTER_VALIDATE_IP) !== false;
+    }
+
+    private function state(int $ruleId, int $deviceId, bool $bad, string $detail, int $now): void
+    {
+        if ($bad) {
+            $this->open($ruleId, $deviceId, '', $detail, $now);
+            return;
+        }
+        foreach ($this->openAlerts($ruleId) as $alert) {
+            if ((int)$alert['device_id'] === $deviceId) {
+                $this->resolve((int)$alert['id'], $now);
+            }
+        }
+    }
+
+    /** The newest sample per device of the last hour. No sample means no opinion. @return array<int,float> */
+    private function latestMetric(string $name, int $now): array
+    {
+        $rows = $this->db->all(
+            'SELECT device_id, value FROM {p}metric_samples WHERE metric_name = ? AND observed_at > FROM_UNIXTIME(?) ORDER BY observed_at, id',
+            [$name, $now - 3600],
+        );
+        return array_map('floatval', array_column($rows, 'value', 'device_id'));
+    }
+
+    /** @return list<array<string,mixed>> */
+    private function openAlerts(int $ruleId): array
+    {
+        return $this->db->all("SELECT id, device_id, service_name, opened_at FROM {p}alerts WHERE rule_id = ? AND status = 'open'", [$ruleId]);
+    }
+
+    /** Opens an alert and mails it once. Already open: nothing happens (unique key uq_alert_open). */
+    private function open(int $ruleId, int $deviceId, string $subject, string $detail, int $now): void
+    {
+        $inserted = $this->db->run(
+            "INSERT IGNORE INTO {p}alerts (rule_id, device_id, service_name, status, detail, opened_at)
+             VALUES (?, ?, ?, 'open', ?, FROM_UNIXTIME(?))",
+            [$ruleId, $deviceId, mb_substr($subject, 0, 60), mb_substr($detail, 0, 240), $now],
+        );
+        if ($inserted === 1) {
+            $this->openedCount++;
+            $this->notify($this->db->lastId(), false, $now);
+        }
+    }
+
+    private function resolve(int $alertId, int $now, bool $notify = true): void
     {
         $changed = $this->db->run(
             "UPDATE {p}alerts SET status = 'resolved', resolved_at = FROM_UNIXTIME(?) WHERE id = ? AND status = 'open'",
             [$now, $alertId],
         );
-        if ($changed === 0) {
-            return false; // another evaluator resolved it first; do not mail twice
+        if ($changed === 1) {
+            $this->resolvedCount++;
+            if ($notify) {
+                $this->notify($alertId, true, $now);
+            }
         }
-        // Spec 10: a recovery notification on the transition to resolved.
-        if (!$notify) {
-            return true;
-        }
+    }
+
+    /** Sends the mail and records the attempt, whatever came of it. */
+    private function notify(int $alertId, bool $recovery, int $now): void
+    {
         $alert = $this->db->one(
-            'SELECT rule_id, device_id, service_name, detail, opened_at FROM {p}alerts WHERE id = ?',
+            'SELECT a.device_id, a.service_name, a.detail, a.opened_at, r.id AS rule_id, r.name AS rule, r.severity, r.notify, r.cooldown_seconds,
+                d.name AS device_name, d.device_key
+             FROM {p}alerts a JOIN {p}alert_rules r ON r.id = a.rule_id LEFT JOIN {p}devices d ON d.id = a.device_id WHERE a.id = ?',
             [$alertId],
         );
-        if ($alert !== null) {
-            [$subject, $text, $html] = $this->compose(
-                (int)$alert['rule_id'],
-                $alert['device_id'] === null ? null : (int)$alert['device_id'],
-                (string)$alert['service_name'],
-                (string)$alert['detail'],
-                (string)$alert['opened_at'],
-                true,
-            );
-            $this->deliver($alertId, $subject, $text, $html, $now);
+        if ($alert === null || $alert['notify'] !== 'now') {
+            return; // the daily digest has it
         }
-        return true;
-    }
-
-    /**
-     * The metric names the collectors honour (documented in the backend README).
-     * No collector sends them yet; the rules are correct logic waiting for data.
-     */
-    private const METRIC_CPU = 'cpu.util_percent';
-    private const METRIC_DISK = 'disk.free_percent';
-    private const METRIC_TEMP = 'hw.temp_celsius';
-
-    /** The enabled rule of that name, or null. */
-    private function enabledRule(string $name): ?array
-    {
-        return $this->db->one('SELECT id FROM {p}alert_rules WHERE name = ? AND enabled = 1', [$name]);
-    }
-
-    /** The open alerts of that rule, for the recovery half of each rule. */
-    private function openAlerts(int $ruleId): array
-    {
-        return $this->db->all(
-            "SELECT id, device_id, service_name, detail, opened_at FROM {p}alerts WHERE rule_id = ? AND status = 'open'",
-            [$ruleId],
+        $muted = !$recovery && (int)$alert['cooldown_seconds'] > 0 && $this->db->one(
+            'SELECT 1 FROM {p}alert_deliveries x JOIN {p}alerts b ON b.id = x.alert_id
+             WHERE b.rule_id = ? AND b.device_id = ? AND x.sent = 1 AND x.attempted_at > FROM_UNIXTIME(?) LIMIT 1',
+            [(int)$alert['rule_id'], (int)$alert['device_id'], $now - (int)$alert['cooldown_seconds']],
+        ) !== null;
+        $sent = !$muted && $this->mailer->send(...$this->compose($alert, $recovery));
+        $this->db->run(
+            "INSERT INTO {p}alert_deliveries (alert_id, channel, sent, result, attempted_at) VALUES (?, 'email', ?, ?, FROM_UNIXTIME(?))",
+            [$alertId, $sent ? 1 : 0, $muted ? 'muted' : ($sent ? 'sent' : ($this->mailer->canSend() ? 'failed' : 'not_configured')), $now],
         );
     }
 
-    /** The newest sample per device of one metric: device_id => value. */
-    private function latestMetric(string $name): array
-    {
-        $rows = $this->db->all(
-            'SELECT m.device_id, m.value FROM {p}metric_samples m
-             JOIN (SELECT device_id, MAX(id) AS mid FROM {p}metric_samples WHERE metric_name = ? GROUP BY device_id) t
-               ON t.mid = m.id',
-            [$name],
-        );
-        $out = [];
-        foreach ($rows as $row) {
-            $out[(int)$row['device_id']] = (float)$row['value'];
-        }
-        return $out;
-    }
-
-    /**
-     * SSH brute force (spec 10): N failures from one source inside the window.
-     * Recovery: the source has gone quiet past the window - the pattern is over.
-     */
-    private function sshBruteForce(int $now): void
-    {
-        $rule = $this->enabledRule('ssh_brute_force');
-        if ($rule === null) {
-            return;
-        }
-        $ruleId = (int)$rule['id'];
-        $failures = (int)$this->config->get('alerts.ssh_brute_force_failures', 5);
-        $window = (int)$this->config->get('alerts.ssh_brute_force_window_seconds', 600);
-        $rows = $this->db->all(
-            "SELECT device_id, JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.src_ip')) AS src, COUNT(*) AS n
-             FROM {p}security_events
-             WHERE event_type = 'ssh.login_failed'
-               AND observed_at > FROM_UNIXTIME(?)
-               AND JSON_EXTRACT(payload, '\$.src_ip') IS NOT NULL
-             GROUP BY device_id, JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.src_ip'))
-             HAVING n >= ?",
-            [$now - $window, $failures],
-        );
-        foreach ($rows as $row) {
-            $src = (string)$row['src'];
-            if (filter_var($src, FILTER_VALIDATE_IP) === false) {
-                continue; // alert keys are real addresses, not arbitrary payload text
-            }
-            if (!$this->hasOpen($ruleId, (int)$row['device_id'], $src)) {
-                if ($this->open($ruleId, (int)$row['device_id'], $src, (int)$row['n'] . " failed logins from $src inside {$window}s", $now)) {
-                    $this->openedCount++;
-                }
-            }
-        }
-        foreach ($this->openAlerts($ruleId) as $alert) {
-            $last = $this->db->one(
-                "SELECT MAX(observed_at) AS last FROM {p}security_events
-                 WHERE device_id = ? AND event_type = 'ssh.login_failed'
-                   AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.src_ip')) = ?",
-                [(int)$alert['device_id'], (string)$alert['service_name']],
-            )['last'];
-            if ($last !== null && strtotime((string)$last) <= $now - $window && $this->resolve((int)$alert['id'], $now)) {
-                $this->resolvedCount++;
-            }
-        }
-    }
-
-    /**
-     * Unknown successful SSH login (spec 5.7/10): a success whose source address
-     * has no earlier sighting on this device. Recovery: the source is seen again -
-     * it is no longer unknown. The timeline flags the same shape; this mails it.
-     */
-    private function unknownLogin(int $now): void
-    {
-        $rule = $this->enabledRule('unknown_ssh_login');
-        if ($rule === null) {
-            return;
-        }
-        $ruleId = (int)$rule['id'];
-        $rows = $this->db->all(
-            "SELECT e.device_id, JSON_UNQUOTE(JSON_EXTRACT(e.payload, '\$.src_ip')) AS src
-             FROM {p}security_events e
-             WHERE e.event_type = 'ssh.login_success'
-               AND JSON_EXTRACT(e.payload, '\$.src_ip') IS NOT NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM {p}security_events p
-                    WHERE p.device_id = e.device_id
-                      AND JSON_UNQUOTE(JSON_EXTRACT(p.payload, '\$.src_ip')) = JSON_UNQUOTE(JSON_EXTRACT(e.payload, '\$.src_ip'))
-                      AND p.observed_at < e.observed_at
-               )"
-        );
-        foreach ($rows as $row) {
-            $src = (string)$row['src'];
-            if (filter_var($src, FILTER_VALIDATE_IP) === false) {
-                continue;
-            }
-            // Once per source: the query above keeps returning every historical
-            // first sighting, and a source that already has an alert — open or
-            // resolved — is known, not news. Re-alerting on it churns
-            // open → resolve → open at every evaluation, and mails each time.
-            if (!$this->hasAlerted($ruleId, (int)$row['device_id'], $src)) {
-                if ($this->open($ruleId, (int)$row['device_id'], $src, "first login from $src on this device", $now)) {
-                    $this->openedCount++;
-                }
-            }
-        }
-        foreach ($this->openAlerts($ruleId) as $alert) {
-            $again = (int)$this->db->one(
-                "SELECT COUNT(*) n FROM {p}security_events
-                 WHERE device_id = ?
-                   AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.src_ip')) = ?
-                   AND observed_at > ?",
-                [(int)$alert['device_id'], (string)$alert['service_name'], $alert['opened_at']],
-            )['n'];
-            if ($again > 0 && $this->resolve((int)$alert['id'], $now)) {
-                $this->resolvedCount++;
-            }
-        }
-    }
-
-    /**
-     * Disk space (spec 10): the newest free-percent sample below the warning
-     * threshold; the critical threshold rides in the detail, because one rule has
-     * one severity. Recovery: at or above the warning again.
-     */
-    private function diskSpace(int $now): void
-    {
-        $rule = $this->enabledRule('disk_space');
-        if ($rule === null) {
-            return;
-        }
-        $ruleId = (int)$rule['id'];
-        $warn = (int)$this->config->get('alerts.disk_free_warning_percent', 15);
-        $crit = (int)$this->config->get('alerts.disk_free_critical_percent', 5);
-        foreach ($this->latestMetric(self::METRIC_DISK) as $deviceId => $free) {
-            $label = sprintf('disk %.1f%% free (warning below %d%%, critical below %d%%)', $free, $warn, $crit);
-            if ($free < $warn) {
-                if (!$this->hasOpen($ruleId, $deviceId, '')) {
-                    if ($this->open($ruleId, $deviceId, '', $label, $now)) {
-                        $this->openedCount++;
-                    }
-                }
-            } elseif ($this->hasOpen($ruleId, $deviceId, '')) {
-                $id = $this->db->one(
-                    "SELECT id FROM {p}alerts WHERE rule_id = ? AND device_id = ? AND service_name = '' AND status = 'open'",
-                    [$ruleId, $deviceId],
-                )['id'];
-                if ($this->resolve((int)$id, $now)) {
-                    $this->resolvedCount++;
-                }
-            }
-        }
-    }
-
-    /**
-     * CPU above the threshold for the whole duration window (spec 10): the mean
-     * of the samples inside it. No samples means a collector gap, not a quiet CPU -
-     * the alert is left alone (device_unreachable already covers silence).
-     */
-    private function cpuHigh(int $now): void
-    {
-        $rule = $this->enabledRule('cpu_high');
-        if ($rule === null) {
-            return;
-        }
-        $ruleId = (int)$rule['id'];
-        $pct = (int)$this->config->get('alerts.cpu_percent', 90);
-        $duration = (int)$this->config->get('alerts.cpu_duration_seconds', 300);
-        $rows = $this->db->all(
-            'SELECT device_id, AVG(value) AS avg, COUNT(*) AS n FROM {p}metric_samples
-             WHERE metric_name = ? AND observed_at > FROM_UNIXTIME(?)
-             GROUP BY device_id',
-            [self::METRIC_CPU, $now - $duration],
-        );
-        foreach ($rows as $row) {
-            if ((int)$row['n'] === 0) {
-                continue;
-            }
-            $avg = (float)$row['avg'];
-            if ($avg > $pct) {
-                if (!$this->hasOpen($ruleId, (int)$row['device_id'], '')) {
-                    if ($this->open($ruleId, (int)$row['device_id'], '', sprintf('cpu mean %.1f%% over %ds (above %d%%)', $avg, $duration, $pct), $now)) {
-                        $this->openedCount++;
-                    }
-                }
-            } elseif ($this->hasOpen($ruleId, (int)$row['device_id'], '')) {
-                $id = $this->db->one(
-                    "SELECT id FROM {p}alerts WHERE rule_id = ? AND device_id = ? AND service_name = '' AND status = 'open'",
-                    [$ruleId, (int)$row['device_id']],
-                )['id'];
-                if ($this->resolve((int)$id, $now)) {
-                    $this->resolvedCount++;
-                }
-            }
-        }
-    }
-
-    /**
-     * Temperature above the device's ceiling (spec 5.1: device-specific; the
-     * default is the global one, `alerts.temperature.devices.<key>` overrides).
-     */
-    private function temperatureHigh(int $now): void
-    {
-        $rule = $this->enabledRule('temperature_high');
-        if ($rule === null) {
-            return;
-        }
-        $ruleId = (int)$rule['id'];
-        $default = (int)$this->config->get('alerts.temperature_celsius', 70);
-        $keys = [];
-        foreach ($this->db->all('SELECT id, device_key FROM {p}devices') as $row) {
-            $keys[(int)$row['id']] = (string)$row['device_key'];
-        }
-        foreach ($this->latestMetric(self::METRIC_TEMP) as $deviceId => $temp) {
-            $ceiling = (int)$this->config->get('alerts.temperature.devices.' . ($keys[$deviceId] ?? '*'), $default);
-            $label = sprintf('temperature %.1f°C above ceiling %d°C', $temp, $ceiling);
-            if ($temp > $ceiling) {
-                if (!$this->hasOpen($ruleId, $deviceId, '')) {
-                    if ($this->open($ruleId, $deviceId, '', $label, $now)) {
-                        $this->openedCount++;
-                    }
-                }
-            } elseif ($this->hasOpen($ruleId, $deviceId, '')) {
-                $id = $this->db->one(
-                    "SELECT id FROM {p}alerts WHERE rule_id = ? AND device_id = ? AND service_name = '' AND status = 'open'",
-                    [$ruleId, $deviceId],
-                )['id'];
-                if ($this->resolve((int)$id, $now)) {
-                    $this->resolvedCount++;
-                }
-            }
-        }
-    }
-
-    /**
-     * One vulnerability rule. An alert exists only while the package has an open
-     * finding of that grade *with a known fix* (owner decision 2026-12-23): an
-     * alert is an action item, and a finding without a fix is not yet one - it
-     * stays visible in the findings view and the daily digest instead. The alert
-     * appears the moment a fix is published, and resolves when the upgrade lands
-     * and a successful scan confirms it (spec 5.4/10).
-     */
-    private function vulnerabilityRule(string $ruleName, string $severity, int $now): void
-    {
-        $rule = $this->enabledRule($ruleName);
-        if ($rule === null) {
-            return;
-        }
-        $ruleId = (int)$rule['id'];
-        $rows = $this->db->all(
-            "SELECT device_id, package_name, installed_version, fixed_version, vulnerability_id
-             FROM {p}trivy_findings WHERE status = 'open' AND severity = ? AND fixed_version <> ''",
-            [$severity],
-        );
-        foreach ($rows as $row) {
-            $package = mb_substr((string)$row['package_name'], 0, 60); // alerts.service_name is 60 wide
-            $detail = sprintf('%s on %s (installed %s -> fixed %s)', (string)$row['vulnerability_id'], $package, (string)$row['installed_version'], (string)$row['fixed_version']);
-            if (!$this->hasOpen($ruleId, (int)$row['device_id'], $package)) {
-                if ($this->open($ruleId, (int)$row['device_id'], $package, $detail, $now)) {
-                    $this->openedCount++;
-                }
-            }
-        }
-        foreach ($this->openAlerts($ruleId) as $alert) {
-            // Stale = opened before fix-gating, so its detail names no upgrade.
-            $stale = !str_contains((string)$alert['detail'], '-> fixed');
-            $left = (int)$this->db->one(
-                "SELECT COUNT(*) n FROM {p}trivy_findings
-                 WHERE device_id = ? AND package_name = ? AND severity = ? AND status = 'open' AND fixed_version <> ''",
-                [(int)$alert['device_id'], (string)$alert['service_name'], $severity],
-            )['n'];
-            if ($left !== 0 && !$stale) {
-                continue; // still actionable, detail still names the upgrade
-            }
-            // A genuine recovery mails. A stale pre-gating alert closes
-            // silently — and the open loop re-opens it, fix named, on the
-            // next evaluation. Mailing 137 "recovered!" at once would be
-            // noise of a different kind.
-            if ($this->resolve((int)$alert['id'], $now, !$stale)) {
-                $this->resolvedCount++;
-            }
-        }
-    }
-
-    /**
-     * Spec 10: bounded retry. An open alert whose mail never landed is retried on
-     * later evaluations with exponential spacing (5, 10, 20, 40, 80 minutes), at
-     * most five attempts. A failed *recovery* email is recorded, not retried — the
-     * portal shows the state, and the spec's retry is about the open notification.
-     */
+    /** Waits 5, 10, 20, 40 minutes between attempts. A lost recovery mail is not retried. */
     private function retryUndelivered(int $now): void
     {
         if (!$this->mailer->canSend()) {
             return;
         }
         $rows = $this->db->all(
-            "SELECT a.id, a.rule_id, a.device_id, a.service_name, a.detail, a.opened_at,
-                (SELECT COUNT(*) FROM {p}alert_deliveries d WHERE d.alert_id = a.id) AS attempts,
-                (SELECT MAX(d.attempted_at) FROM {p}alert_deliveries d WHERE d.alert_id = a.id) AS last_attempt
+            "SELECT a.id, COUNT(d.id) AS attempts, UNIX_TIMESTAMP(MAX(d.attempted_at)) AS last_attempt
              FROM {p}alerts a
+             JOIN {p}alert_rules r ON r.id = a.rule_id AND r.notify = 'now'
+             LEFT JOIN {p}alert_deliveries d ON d.alert_id = a.id
              WHERE a.status = 'open'
-               AND NOT EXISTS (SELECT 1 FROM {p}alert_deliveries d2 WHERE d2.alert_id = a.id AND d2.sent = 1)"
+             GROUP BY a.id
+             HAVING COALESCE(SUM(d.sent = 1 OR d.result = 'muted'), 0) = 0 AND attempts < " . self::MAX_ATTEMPTS,
         );
         foreach ($rows as $row) {
             $attempts = (int)$row['attempts'];
-            if ($attempts >= self::MAX_ATTEMPTS) {
-                continue;
+            if ($attempts === 0 || (int)$row['last_attempt'] <= $now - 300 * 2 ** ($attempts - 1)) {
+                $this->notify((int)$row['id'], false, $now);
             }
-            // The backoff doubles each attempt: 5, 10, 20, 40, 80 minutes.
-            $wait = 300 * (2 ** ($attempts - 1));
-            if (strtotime((string)$row['last_attempt']) > $now - $wait) {
-                continue;
-            }
-            [$subject, $text, $html] = $this->compose(
-                (int)$row['rule_id'],
-                $row['device_id'] === null ? null : (int)$row['device_id'],
-                (string)$row['service_name'],
-                (string)$row['detail'],
-                (string)$row['opened_at'],
-                false,
-            );
-            $this->deliver((int)$row['id'], $subject, $text, $html, $now);
         }
     }
 
     /**
-     * Subject and bodies for one notification. Device names are admin-typed free
-     * text: newlines in them would be header injection, so every interpolated
-     * field is flattened first. The HTML part reuses the text, escaped — small is
-     * the point (spec 7: no framework-sized abstraction).
+     * Device names and log text end up in a mail header, so control characters go first.
      * @return array{0: string, 1: string, 2: string} subject, text, html
      */
-    private function compose(int $ruleId, ?int $deviceId, string $service, string $detail, int|string $openedAt, bool $recovery): array
+    private function compose(array $alert, bool $recovery): array
     {
-        $rule = $this->db->one('SELECT name, severity FROM {p}alert_rules WHERE id = ?', [$ruleId]);
-        $device = $deviceId === null ? null : $this->db->one('SELECT device_key, name FROM {p}devices WHERE id = ?', [$deviceId]);
-        $flat = static fn(string $s): string => preg_replace('/[\x00-\x1F\x7F]+/', ' ', $s) ?? $s;
-        $ruleName = $flat((string)($rule['name'] ?? 'alert'));
-        $severity = $flat((string)($rule['severity'] ?? ''));
-        $deviceName = $flat((string)($device['name'] ?? ''));
-        $deviceKey = $flat((string)($device['device_key'] ?? ''));
-        $service = $flat($service);
-        $where = $service === '' ? trim($deviceName) : $deviceName . '/' . $service;
-        $where = $flat($where) ?: 'device';
+        $flat = static fn(mixed $s): string => trim(preg_replace('/[\x00-\x1F\x7F]+/', ' ', (string)$s) ?? '');
+        $rule = self::RULES[$alert['rule']] ?? ['title' => $flat($alert['rule']), 'advice' => '', 'security' => false];
+        $device = $flat($alert['device_name']) ?: 'device';
+        $about = $flat($alert['service_name']);
+        $url = rtrim((string)$this->config->get('app.base_url', ''), '/') . '/device.php?d=' . urlencode((string)$alert['device_key']);
 
-        $subject = ($recovery ? '[Spire] recovered: ' : '[Spire] ') . $ruleName . ' - ' . $where;
-        $opened = $openedAt === '' ? '(unknown)' : (string)$openedAt . ' UTC';
-        $text = trim(
-            'Spire alert' . ($recovery ? ' (recovered)' : '') . "\n\n"
-            . 'Rule:     ' . $ruleName . ($severity !== '' ? ' (' . $severity . ')' : '') . "\n"
-            . 'Device:   ' . trim($deviceName . ($deviceKey !== '' ? ' (' . $deviceKey . ')' : '')) . "\n"
-            . ($service !== '' ? 'Service:  ' . $service . "\n" : '')
-            . 'Detail:   ' . $flat($detail) . "\n"
-            . 'Opened:   ' . $opened . "\n"
-            . ($deviceId !== null ? 'Portal:   ' . rtrim((string)$this->base(), '/') . '/device.php?d=' . urlencode($deviceKey) . "\n" : '')
-            . "\n"
-            . 'Evidence, not a verdict: absence of an event is not proof that nothing happened (spec 6).'
-        );
-        // src/ has no e() helper (that lives in public/_layout.php): escape here.
+        $subject = mb_substr('[Spire] ' . ($recovery ? 'Recovered: ' : '') . "$device: {$rule['title']}" . ($about !== '' ? " ($about)" : ''), 0, 120);
+        $lines = $recovery
+            ? ["Good news: this is over.", '', "{$rule['title']} on $device" . ($about !== '' ? " ($about)" : ''), 'It started at ' . $alert['opened_at'] . ' UTC.']
+            : [
+                "{$rule['title']} on $device",
+                '',
+                $flat($alert['detail']),
+                '',
+                'What to do: ' . $rule['advice'],
+                ...($rule['security'] ? ['If you know about this, acknowledge it in the portal. It stays open until then.'] : []),
+            ];
+        $text = implode("\n", [...$lines, '', $url]);
         $esc = static fn(string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        return [mb_substr($subject, 0, 120), $text, '<p><b>' . $esc($subject) . '</b></p><p>' . nl2br($esc($text)) . '</p>'];
-    }
-
-    /** The portal's own URL, for the link in the mail. */
-    private function base(): string
-    {
-        return (string)$this->config->get('app.base_url', '');
-    }
-
-    /** Send and record: the delivery row exists whatever mail() said (spec 10). */
-    private function deliver(int $alertId, string $subject, string $text, string $html, int $now): void
-    {
-        $sent = $this->mailer->send($subject, $text, $html);
-        $this->db->run(
-            'INSERT INTO {p}alert_deliveries (alert_id, channel, sent, result, attempted_at)
-             VALUES (?, \'email\', ?, ?, FROM_UNIXTIME(?))',
-            [$alertId, $sent ? 1 : 0, $sent ? 'sent' : ($this->mailer->canSend() ? 'failed' : 'not_configured'), $now],
-        );
+        return [$subject, $text, '<p>' . nl2br($esc(implode("\n", $lines))) . '</p><p><a href="' . $esc($url) . '">Open in Spire</a></p>'];
     }
 }

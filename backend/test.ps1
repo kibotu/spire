@@ -21,15 +21,9 @@ $hbFile = Join-Path $env:TEMP 'spire-test-heartbeat.json'
 trap { Remove-Item $jar, $bodyFile, $hbFile -Force -ErrorAction SilentlyContinue }
 Remove-Item $jar, $bodyFile, $hbFile -Force -ErrorAction SilentlyContinue
 
-Write-Host 'local mirror (run.ps1 equivalent)'
-if (-not (Test-Path vendor)) {
-    docker run --rm -v "$($PWD.Path):/app" -w /app composer:2 install --no-interaction | Out-Null
-    if ($LASTEXITCODE -ne 0) { bad 'composer install failed' }
-}
-docker compose up -d --build --wait --quiet-pull | Out-Null
-if ($LASTEXITCODE -ne 0) { bad 'docker compose up failed' }
-docker compose exec -T web php bin/migrate.php
-if ($LASTEXITCODE -ne 0) { bad 'migrations failed' }
+Write-Host 'local mirror'
+& .\run.ps1 6>$null
+if ($LASTEXITCODE -ne 0) { bad 'the local mirror did not start (try .\run.ps1)' }
 
 Write-Host 'phpunit'
 if ($PhpUnitArgs) { docker compose exec -T web vendor/bin/phpunit $PhpUnitArgs }
@@ -38,8 +32,8 @@ if ($LASTEXITCODE -ne 0) { bad 'phpunit failed' }
 
 $apiKey = (docker compose exec -T web php bin/secret.php production.api_key) | Select-Object -First 1
 $serviceKey = (docker compose exec -T web php bin/secret.php production.service_key) | Select-Object -First 1
-if (-not $serviceKey -or $serviceKey.Length -lt 32) { bad 'secrets.yml is missing production.service_key (php -r "echo bin2hex(random_bytes(24));")' }
-if (-not $apiKey) { bad 'secrets.yml is missing production.api_key (php -r "echo bin2hex(random_bytes(24));")' }
+if (-not $serviceKey -or $serviceKey.Length -lt 32) { bad 'secrets.yml is missing production.service_key (48 random hex characters)' }
+if (-not $apiKey) { bad 'secrets.yml is missing production.api_key (48 random hex characters)' }
 
 Write-Host "smoke ($base)"
 check (code -X POST "$base/api/v1/heartbeat") 401 'heartbeat without a device token'
@@ -47,7 +41,7 @@ check (code "$base/secrets.yml") 403 'secrets.yml is denied'
 check (code "$base/") 302 'portal gated when signed out'
 check (code "$base/login.php") 200 'login page answers'
 $loginHtml = (curl.exe -s "$base/login.php") -join "`n"
-if ($loginHtml -notmatch 'dashboard\.js') { ok 'the login page loads no portal JS (it would poll the guarded API and bounce)' } else { bad 'the login page loads portal JS' }
+if ($loginHtml -notmatch 'app\.js') { ok 'the login page loads no portal JS' } else { bad 'the login page loads portal JS' }
 check (code "$base/api/v1/health") 401 'health refuses anonymous callers'
 check (code -H "X-API-Key: $apiKey" "$base/api/v1/health") 200 'health answers with the api key'
 check (code -X POST -H "X-API-Key: $apiKey" "$base/api/v1/admin/devices") 403 'the read-only api key cannot provision devices'
@@ -58,8 +52,8 @@ curl.exe -s -o NUL -c $jar "$base/dev-login.php"
 check (code -b $jar "$base/") 200 'portal after dev sign-in'
 $dash = (curl.exe -s -b $jar "$base/") -join "`n"
 if ($dash -match 'Spire v\d+\.\d+\.\d+') { ok 'the footer carries the version' } else { bad 'the footer does not carry the version' }
-if ($dash -match 'dashboard\.js') { ok 'signed-in pages load the portal JS' } else { bad 'signed-in pages do not load portal JS' }
-check (code -b $jar "$base/timeline.php") 200 'the timeline picker answers'
+if ($dash -match 'app\.js') { ok 'signed-in pages load the portal JS' } else { bad 'signed-in pages do not load portal JS' }
+foreach ($page in 'activity', 'updates', 'devices') { check (code -b $jar "$base/$page.php") 200 "the $page page answers" }
 check (code -b $jar "$base/assets/d3.min.js") 200 'the vendored d3 is served'
 $d3 = (curl.exe -s "$base/assets/d3.min.js") -join "`n"
 if ($d3 -match 'v7\.9\.2') { ok 'the vendored d3 carries its pinned version' } else { bad 'the vendored d3 is missing or unpinned' }
@@ -89,14 +83,19 @@ check (code -X POST -H "X-Device-Token: $devToken" "$base/api/v1/admin/migrate")
 curl.exe -s -o NUL -X DELETE -H "X-API-Key: $serviceKey" "$base/api/v1/admin/devices/$devKey"
 check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 401 'a revoked device stops reporting'
 
-# The timeline is per device: its page answers, an unknown key is a 404, and a
-# revoked device keeps its timeline (evidence stays after the device leaves).
-check (code -b $jar "$base/timeline.php?d=$devKey") 200 'the device timeline answers'
-check (code -b $jar "$base/timeline.php?d=nope") 404 'an unknown device is a 404'
+# A removed device keeps its page: evidence stays after the device leaves.
+check (code -b $jar "$base/device.php?d=$devKey") 200 'a removed device keeps its page'
+check (code -b $jar "$base/device.php?d=nope") 404 'an unknown device is a 404'
 
 # Sign out: POST + CSRF; the session dies server-side, not just in the browser.
 check (code -b $jar "$base/logout.php") 405 'logout requires POST'
 check (code -b $jar -X POST "$base/logout.php") 403 'logout without CSRF refused'
 curl.exe -s -o NUL -b $jar -c $jar -X POST --data "csrf=$csrf" "$base/logout.php"
 check (code -b $jar "$base/") 302 'the signed-out session is dead server-side'
+# Leave no smoke devices behind.
+$all = (curl.exe -s -H "X-API-Key: $serviceKey" "$base/api/v1/admin/devices" | ConvertFrom-Json).items
+foreach ($d in $all | Where-Object { $_.device_key -match '^smoke(-pi)?-[0-9a-f]{4}$' }) {
+    curl.exe -s -o NUL -X DELETE -H "X-API-Key: $serviceKey" "$base/api/v1/admin/devices/$($d.device_key)"
+    curl.exe -s -o NUL -X DELETE -H "X-API-Key: $serviceKey" "$base/api/v1/admin/devices/$($d.device_key)/purge"
+}
 Write-Host '  ok   smoke complete' -ForegroundColor Green

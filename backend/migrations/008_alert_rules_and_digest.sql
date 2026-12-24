@@ -1,4 +1,4 @@
--- The remaining spec 10 rules (their logic ships in src/Alerts.php) and the
+-- The remaining rules (their logic ships in src/Alerts.php) and the
 -- daily-digest guard: one row per day, so the digest fires at most once.
 -- The rules that need a collector that does not exist yet (container health,
 -- new accounts, listening ports, router events) are deliberately not here:

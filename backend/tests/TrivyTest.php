@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Spire\Tests;
 
-use Spire\Request;
+use Spire\{Findings, Request};
 
 final class TrivyTest extends ApiTestCase
 {
@@ -71,7 +71,7 @@ final class TrivyTest extends ApiTestCase
     {
         $device = $this->provision('Docker Runner');
         $this->call('POST', '/trivy', $this->scan($device, 'scan-001', 'ok', [$this->finding()]), $this->deviceToken($device));
-        // A scan that failed or was partial must never clear findings (spec 5.4).
+        // A scan that failed or was partial must never clear findings.
         [$status, $body] = $this->call('POST', '/trivy', $this->scan($device, 'scan-002', 'error', []), $this->deviceToken($device));
         $this->assertSame(200, $status);
         $this->assertSame(0, $body['resolved']);
@@ -258,7 +258,7 @@ final class TrivyTest extends ApiTestCase
     public function testUnknownSeverityIsAcceptedAsIs(): void
     {
         // Trivy reports UNKNOWN for findings its DB cannot classify (869 of 11,566 on one real Pi).
-        // It is stored as-is, never downgraded to a real grade (spec section 5.4).
+        // It is stored as-is, never downgraded to a real grade.
         $device = $this->provision('Docker Runner');
         [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-001', 'ok', [['vulnerability_id' => 'CVE-2026-0001', 'package' => 'openssl', 'severity' => 'unknown']]), $this->deviceToken($device));
         $this->assertSame(200, $status);
@@ -330,82 +330,27 @@ final class TrivyTest extends ApiTestCase
         $this->assertSame(401, $status, 'a device token never reaches the admin side');
     }
 
-    public function testFindingsGroupPerPackageOnTheDevicePayload(): void
+    /** A dozen CVEs in one package are one thing to do. */
+    public function testFindingsGroupPerPackage(): void
     {
-        $device = $this->provision('Docker Runner');
-        // Three CRITICAL hplip findings on one version plus a HIGH: the CRITICALs
-        // must collapse into a single row carrying all three IDs.
-        $hplip = fn(string $id, ?float $cvss): array => ['vulnerability_id' => $id, 'package' => 'hplip', 'installed_version' => '3.22.10', 'severity' => 'CRITICAL', 'cvss' => $cvss];
-        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-001', 'ok', [
-            $hplip('CVE-2026-91097', 9.8),
-            $hplip('CVE-2026-91098', 7.1),
-            $hplip('CVE-2026-91099', null),
-            ['vulnerability_id' => 'CVE-2026-0001', 'package' => 'hplip', 'installed_version' => '3.22.10', 'fixed_version' => '3.3.0', 'severity' => 'HIGH'],
-        ]), $this->deviceToken($device));
-        $this->assertSame(200, $status);
-
-        [$status, $body] = $this->call('GET', '/admin/devices/' . $device['device_key'], null, $this->service());
-        $this->assertSame(200, $status);
-        $this->assertCount(2, $body['open_findings'], 'CRITICALs group together, the HIGH stays its own row');
-
-        $critical = $body['open_findings'][0];
-        $this->assertSame('CRITICAL', $critical['severity']);
-        $ids = $critical['vulnerabilities'];
-        sort($ids); // SQL does not order within a tie; the set is what matters
-        $this->assertSame(['CVE-2026-91097', 'CVE-2026-91098', 'CVE-2026-91099'], $ids);
-        $this->assertSame('', $critical['fixed_version']);
-        $this->assertEquals(9.8, (float)$critical['cvss'], 'the worst score carries over');
-        $this->assertArrayNotHasKey('vulnerability_id', $critical, 'a grouped row has no single-ID field');
+        $device = $this->provision('Pi');
+        $of = fn(string $id, ?float $cvss, string $severity = 'CRITICAL', string $fixed = ''): array => ['vulnerability_id' => $id, 'package' => 'hplip', 'installed_version' => '3.22.10', 'fixed_version' => $fixed, 'severity' => $severity, 'cvss' => $cvss];
+        $this->call('POST', '/trivy', $this->scan($device, 'scan-001', 'ok', [$of('CVE-2026-1', 9.8), $of('CVE-2026-2', 7.1), $of('CVE-2026-3', null), $of('CVE-2026-4', null, 'HIGH', '3.3.0')]), $this->deviceToken($device));
+        $groups = Findings::group((new Findings($this->db))->findings([])['items']);
+        $this->assertCount(2, $groups);
+        $this->assertEqualsCanonicalizing(['CVE-2026-1', 'CVE-2026-2', 'CVE-2026-3'], $groups[0]['vulnerabilities']);
+        $this->assertEquals(9.8, (float)$groups[0]['cvss'], 'the worst score carries over');
     }
 
-    /**
-     * The overview counts must follow reality: a finding that resolves leaves the
-     * open count and lands in the resolved one. Fixable = the scanner reported a
-     * fixed version; a finding without one can never be counted as fixable.
-     */
-    public function testSummaryCountsFollowResolutions(): void
+    public function testADailyScanKeepsOneRowAndTheFirstSighting(): void
     {
-        [$status, $body] = $this->call('GET', '/admin/summary', null, $this->service());
-        $this->assertSame(200, $status);
-        $this->assertSame(0, $body['open_findings']);
-        $this->assertSame(0, $body['open_findings_fixable']);
-        $this->assertSame(0, $body['critical_findings_fixable']);
-        $this->assertSame(0, $body['resolved_findings']);
-
-        $device = $this->provision('Docker Runner');
-        $critical = ['vulnerability_id' => 'CVE-2026-0002', 'package' => 'curl', 'installed_version' => '8.0.0', 'fixed_version' => '8.1.0', 'severity' => 'CRITICAL'];
-        $unfixed = ['vulnerability_id' => 'CVE-2026-0003', 'package' => 'bash', 'installed_version' => '5.0', 'severity' => 'LOW'];
-        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-001', 'ok', [$this->finding(), $critical, $unfixed]), $this->deviceToken($device));
-        $this->assertSame(200, $status);
-
-        [$status, $body] = $this->call('GET', '/admin/summary', null, $this->service());
-        $this->assertSame(3, $body['open_findings']);
-        $this->assertSame(2, $body['open_findings_fixable'], 'openssl and curl report a fixed version; bash does not');
-        $this->assertSame(1, $body['critical_findings']);
-        $this->assertSame(1, $body['critical_findings_fixable']);
-        $this->assertSame(0, $body['resolved_findings']);
-
-        // scan-002 stops reporting the HIGH finding: it resolves, the open count decreases.
-        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-002', 'ok', [$critical, $unfixed]), $this->deviceToken($device));
-        $this->assertSame(200, $status);
-
-        [$status, $body] = $this->call('GET', '/admin/summary', null, $this->service());
-        $this->assertSame(2, $body['open_findings'], 'the resolved finding leaves the open count');
-        $this->assertSame(1, $body['open_findings_fixable']);
-        $this->assertSame(1, $body['critical_findings']);
-        $this->assertSame(1, $body['critical_findings_fixable']);
-        $this->assertSame(1, $body['resolved_findings']);
-    }
-
-    public function testDevicePayloadCarriesTheResolvedCount(): void
-    {
-        $device = $this->provision('Docker Runner');
-        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-001', 'ok', [$this->finding()]), $this->deviceToken($device));
-        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-002', 'ok', []), $this->deviceToken($device));
-        [$status, $body] = $this->call('GET', '/admin/devices/' . $device['device_key'], null, $this->service());
-        $this->assertSame(200, $status);
-        $this->assertSame([], $body['open_findings']);
-        $this->assertSame(1, $body['resolved_findings']);
+        $device = $this->provision('Pi');
+        $day = fn(int $ago): string => gmdate('Y-m-d H:i:s', time() - $ago * 86_400);
+        foreach ([3, 2, 1] as $ago) {
+            $this->call('POST', '/trivy', $this->scan($device, "scan-$ago", 'ok', [$this->finding()], $day($ago)), $this->deviceToken($device));
+        }
+        $rows = $this->db->all('SELECT DATE(first_seen_at) AS first, DATE(last_seen_at) AS last FROM {p}trivy_findings');
+        $this->assertSame([['first' => substr($day(3), 0, 10), 'last' => substr($day(1), 0, 10)]], $rows);
     }
 
     public function testReportDownloadsAgentReadyMarkdown(): void

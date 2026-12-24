@@ -1,152 +1,100 @@
 # Spire backend
 
-PHP 8.5 + MySQL/MariaDB. Ingestion API for monitoring devices, an alert evaluator, and a
-minimal signed-in portal. The project overview, features and deploy guide are in the
-[repository README](../README.md); the full design is in [spec/spec.md](../spec/spec.md).
+Plain PHP and MySQL, no framework. What Spire is and how to run it is in the
+[main README](../README.md). This is for working on it, or reporting to it from your own code.
 
-| URL | What |
+## Where things are
+
+| Path | What |
 |---|---|
-| `/api/v1/health` | Public: status + version (the footer and the deploy check read it) |
-| `/api/v1/heartbeat`, `/metrics`, `/inventory`, `/service-checks`, `/events`, `/trivy` | Device ingestion — every call needs the device's own `X-Device-Token` |
-| `/api/v1/admin/…` | Portal side: admin session (browser) or `X-API-Key: <service_key>` (scripts) |
-| `/` | Portal overview — signed in only |
-| `/device.php?d=<key>` | Per-device detail |
-| `/timeline.php` | Per-device access timeline (`?d=<key>`; no key = picker) — filters by type, src, window, flagged-only; hour-of-day + by-type charts on vendored d3 7.9.2 |
-| `/login.php` `/logout.php` | The one admin account from `secrets.yml` |
+| `public/` | The web root: one file per page, `_layout.php` with the shared parts, `api/` |
+| `src/Api.php` | Every route, and who may call it |
+| `src/Ingestion.php` | Checks and stores what devices send |
+| `src/Alerts.php` | The rules: what's worth an alert, and what to do about it |
+| `src/Overview.php` | The three verdicts and the to-do list |
+| `src/Activity.php` | Who did what |
+| `migrations/` | The schema, applied once each, in order. `{p}` is the table prefix |
+| `tests/` | PHPUnit, through the real API against a real database |
 
-## Everyday
+A new alert rule is an entry in `Alerts::RULES`, a method next to the others, a row in a
+migration, and a test.
 
-```bash
-./run.sh            # local mirror on http://localhost:18081 (migrated)   — .\run.ps1 on Windows
-./test.sh           # PHPUnit in the same container + HTTP smoke test      — .\test.ps1
-./deploy.sh         # tests → build → FTPS upload → migrate → verify       — .\deploy.ps1
-./run.sh down
-```
+## Scripts
 
-`secrets.yml` is the single source of truth (gitignored; see `secrets.yml.sample`).
-Scripts read single values with `php bin/secret.php <path>` and never parse YAML themselves.
-`local:` overlays production values when `SPIRE_ENV=local` (docker-compose sets it).
+`./run.sh`, `./test.sh` and `./deploy.sh`, each with a `.ps1` twin for Windows. Inside the
+container, or on the server:
+
+| Command | What |
+|---|---|
+| `php bin/migrate.php` | Apply new migrations |
+| `php bin/evaluate-alerts.php` | Check all rules now. The one worth a cron job, see the main README |
+| `php bin/seed-demo.php` | Made-up devices, local only |
+| `php bin/send-digest.php`, `php bin/expire-data.php` | The daily mail and the cleanup, by hand |
+
+Alerts, the daily mail and the cleanup normally run by themselves after a heartbeat.
 
 ## API
 
-All ingestion bodies are JSON with `schema_version: 1`, the authenticated device's
-`device_id` (its `device_key`), and an `observed_at` ISO timestamp. Old timestamps are
-accepted — that is the offline-queue replay path — while far-future ones are rejected
-(`clock_skew`). Responses are `{status, accepted/duplicates/…}`; errors are
-`{error: {code, message}}`.
+Everything is under `/api/v1`, in JSON. Nothing is anonymous:
 
-| Method | Endpoint | Auth | Purpose |
-|---|---|---|---|
-| GET | `/health` | any credential | status + version |
-| POST | `/heartbeat` | device | host heartbeat; optional `host{}` and embedded `services[]` checks |
-| POST | `/metrics` | device | metric samples `{name, value}` (≤ 500/batch) |
-| POST | `/inventory` | device | `packages[]`, `containers[]`, `runtimes[]` (last-known state) |
-| POST | `/service-checks` | device | `{service, status: ok\|error, latency_ms?, error_category?}` |
-| POST | `/events` | device | security/system events with unique `event_id` (≤ 250/batch); per-event `observed_at` overrides the batch timestamp — the timeline needs every event's own moment |
-| POST | `/trivy` | device | scan `{scan_id, target, status, findings[]}` (≤ 500 findings) |
-| GET | `/admin/summary` | admin | dashboard polling payload |
-| GET | `/admin/devices` · `/{key}` | admin | registry / one device with all its data |
-| POST | `/admin/devices` | admin + CSRF | provision: `{name, role}` → `{device_key, token}` **once** |
-| POST | `/admin/devices/{key}/rotate` | admin + CSRF | new token; the old one dies at once |
-| DELETE | `/admin/devices/{key}` | admin + CSRF | disable + revoke (data stays) |
-| DELETE | `/admin/devices/{key}/purge` | admin + CSRF | **hard delete**: device + all its data |
-| GET | `/admin/alerts` · `/admin/events` | admin | alert and event history |
-| GET | `/admin/timeline` | admin | cross-device access timeline, flagged: filters `device`, `src`, `type`, `hours` (1–4320, default 168), `flagged=1`, `limit` (≤ 500) |
-| GET | `/admin/trivy/findings` | admin | findings with filters: `severity` (comma list), `status` (`open`/`resolved`), `fixable=1`, `device`, `limit` (≤ 20000) |
-| GET | `/admin/trivy/report.md` | admin | same filters, downloads `report.md` — markdown for coding agents: fixable and no-fix sections, most severe first, package + fixed version + advisory per finding |
-| POST | `/admin/evaluate` | admin + CSRF | run the alert evaluator now |
-| POST | `/admin/expire` | admin + CSRF | run retention now |
-| POST | `/admin/migrate` | **service key only** | apply pending migrations |
+| Who | Header | May |
+|---|---|---|
+| A device | `X-Device-Token` | report, and only for itself |
+| `production.api_key` | `X-API-Key` | read |
+| `production.service_key` | `X-API-Key` | read, write, migrate |
+| You, signed in | cookie, plus `X-CSRF-Token` to write | read, write |
 
-`admin` = portal session, service key, or the read-only `production.api_key` — which opens
-health and admin **reads** and nothing else. Browser (session) writes must echo
-`X-CSRF-Token`; service-key calls are exempt (a foreign page cannot set that header). A
-device token never reaches any admin endpoint, a session never runs migrations, and the api
-key never writes. Nothing on the API is anonymous — `/health` included.
+### Reporting
 
-## Alert rules
+Every report is a `POST` with these three fields and its own:
 
-`src/Alerts.php` evaluates (cron `bin/evaluate-alerts.php`, or the piggyback):
-`device_unreachable`, `service_down`, `ssh_brute_force`, `unknown_ssh_login`,
-`disk_space`, `cpu_high`, `temperature_high`, `critical_vulnerability`,
-`high_vulnerability`. Thresholds live in an `alerts:` block of `secrets.yml`
-(spec §17 defaults built in); `alerts.temperature.devices.<device_key>` overrides
-the temperature ceiling per device. The rules that need a collector that does not
-exist yet — container health, new accounts, listening ports, router events — are
-deliberately absent: a rule over empty data would be a lie.
-
-The metric rules read three metric names the collectors must honour:
-`cpu.util_percent`, `disk.free_percent`, `hw.temp_celsius` (one sample per device
-per name; the newest wins). No collector sends them yet — the Pi bridge and the
-future agent are where they come from.
-
-## Alert mail
-
-Alerts mail the portal admin (`production.admin_email`) through PHP `mail()` — the
-reference-app way: `multipart/alternative` (text + HTML), no SMTP client, no dependency.
-Every open or recovery transition notifies once and records the outcome in
-`alert_deliveries` (`sent`, plus `failed`/`not_configured` when mail() refused or no
-recipient is configured); a failed open-alert delivery retries on later evaluations —
-five attempts at 5/10/20/40/80-minute spacing, then it stops. `From:` derives from
-`app.base_url`. No sendmail on the host means mail() refuses and the record says so;
-the alert itself still stands (spec 10).
-
-The daily digest (`src/Digest.php`, `bin/send-digest.php`, plus a piggyback in
-`Api::handle`) mails open alerts, yesterday's recoveries and open findings once a
-day; `digest_log` (migration 008) is the once-a-day guard.
-
-## Database
-
-Migrations in `migrations/NNN_name.sql` (`{p}` = table prefix), applied once in name order
-by `bin/migrate.php` or `POST /api/v1/admin/migrate`. All timestamps UTC, InnoDB,
-utf8mb4. Core tables: `devices`, `device_credentials`, `services`, `service_checks`,
-`heartbeats`, `metric_samples`, `metric_rollups`, `software_inventory`,
-`container_inventory`, `trivy_scans`, `trivy_findings`, `security_events`,
-`network_events` (reserved for the phase-5 router relay), `alert_rules`, `alerts`,
-`alert_deliveries`, `audit_log`, `sessions`, `rate_limits`.
-
-Idempotency comes from unique keys, not from application bookkeeping:
-`heartbeats(device_id, observed_at)`, `security_events(device_id, event_id)`,
-`trivy_scans(device_id, scan_id)`, `metric_samples(device_id, metric_name, observed_at)`,
-`service_checks(device_id, service_name, checked_at)` — writes are `INSERT IGNORE` or
-upserts, so a replayed queue is a no-op.
-
-## Scheduled jobs
-
-Without cron (shared hosting), `Api::handle` piggybacks a rare alert evaluation (1/100
-requests) and retention run (1/200). With cron, run:
-
-```cron
-*    *    *    *    *    php /path/to/backend/bin/evaluate-alerts.php
-0    *    *    *    *    php /path/to/backend/bin/rollup-metrics.php
-30   3    *    *    0    php /path/to/backend/bin/expire-data.php
+```json
+{ "schema_version": 1, "device_id": "attic-pi-1a2b", "observed_at": "2026-01-31T12:00:00Z" }
 ```
 
-Retention defaults follow spec §17 (`src/Retention.php`); a `retention:` block in
-`secrets.yml` overrides any value. Open findings and open alerts are never expired.
+| Path | Its own fields |
+|---|---|
+| `/heartbeat` | optional: `host` with system details, `services` with checks like below |
+| `/service-checks` | `checks`: `service`, `status` (`ok`, `error`), optional `latency_ms`, `error_category` |
+| `/metrics` | `metrics`: `name`, `value`. Alerts read `cpu.util_percent`, `disk.free_percent` and `hw.temp_celsius` |
+| `/updates` | `manager`, `index_at`, `last_upgrade_at`, `last_full_upgrade_at`, `reboot_required`, `packages`: `name`, `installed`, `available`, `security` |
+| `/listeners` | `listeners`: `proto`, `port`, `process` |
+| `/events` | `events`: `event_id`, `event_type`, `severity`, `source`, `payload`, own `observed_at` |
+| `/inventory` | `packages`, `containers`, `runtimes` |
+| `/trivy` | `scan_id`, `target`, `status`, `findings` |
 
-## Adding an endpoint
+Good to know:
 
-Route in `src/Api.php`, logic in `src/Ingestion.php` / `src/Devices.php` / `src/Alerts.php`
-/ `src/Portal.php`, tests in `tests/` (they run against the disposable `spire_test`
-database, reset and re-migrated per test). Keep every payload validated at the boundary:
-types, lengths, enums, list caps.
+- **Send it again if you're unsure.** Repeats are recognized and counted once. Old timestamps
+  are fine, so a device can catch up after an outage. Timestamps in the future are refused.
+- `/updates`, `/listeners` and `/inventory` replace the previous list. An empty `packages`
+  means fully patched.
+- Only a scan with `status: ok` resolves findings. A failed scan proves nothing.
+- Limits: 120 requests a minute and 2000 an hour per device, 8 MB per request, 250 events.
+- Errors look like `{"error": {"code": "...", "message": "..."}}`.
 
-## Security notes
+The shortest possible device:
 
-- Device tokens: 192 random bits, SHA-256 at rest (`device_credentials.token_hash`),
-  lookups by hash index; rotation revokes the old credential in the same statement batch.
-- Ingestion: 8 MB body cap (413), per-device rate limit (429, always on), strict envelope
-  validation, `device_mismatch` (403) when a token carries another device's id.
-- Trivy semantics: a finding resolves only via a **successful, same-target** scan; failed or
-  partial scans resolve nothing; re-appearing findings reopen; missing fixed versions stay
-  empty — never invented.
-- Sessions: 256-bit cookie token, SHA-256 in the DB, CSRF HMAC echoed by the browser,
-  10-session cap, server-side destroy on logout. The login form carries a short-lived
-  guard cookie against cross-site submissions; failed logins are audit-logged and (optionally)
-  rate-limited per IP.
-- Apache: `.htaccess` denies dotfiles/YAML/SQL, forces HTTPS (except localhost), sets HSTS,
-  `nosniff`, CSP `default-src 'self'`, frame denial. `secrets.yml` lives above the web root
-  and the deploy scripts refuse to stage secret-looking files under `public/`.
-- Alerts keep a delivery record (`alert_deliveries`) even when nothing was sent — the mail
-  wiring arrives with spec phase 6.
+```bash
+curl -H "X-Device-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"schema_version\":1,\"device_id\":\"$DEVICE\",\"observed_at\":\"$(date -u +%FT%TZ)\"}" \
+  https://spire.example.com/api/v1/heartbeat
+```
+
+### Reading and managing
+
+| Call | What |
+|---|---|
+| `GET /health` | Status and version |
+| `GET /admin/summary` | The home page as data |
+| `GET /admin/devices`, `GET /admin/devices/{key}` | All devices, or everything about one |
+| `POST /admin/devices` | Add one: `name`, `role`. Answers with its key and, only this once, its token |
+| `POST /admin/devices/{key}/rotate` | New token. The old one stops working right away |
+| `DELETE /admin/devices/{key}` | Stop it from reporting, keep its history |
+| `DELETE /admin/devices/{key}/purge` | Delete it and its history |
+| `GET /admin/activity` | Who did what. Filters: `device`, `who`, `kind`, `src`, `q`, `hours`, `attention=1` |
+| `GET /admin/alerts` | Alerts, newest first |
+| `POST /admin/alerts/{id}/acknowledge` | "I know about this" |
+| `GET /admin/trivy/findings` | Vulnerabilities. Filters: `device`, `severity`, `status`, `fixable=1`, `nofix=1`, `limit` |
+| `GET /admin/trivy/report.md` | The same as Markdown, handy for a coding agent |
+| `POST /admin/evaluate`, `/admin/expire`, `/admin/migrate` | Run it now. Migrating needs the service key |

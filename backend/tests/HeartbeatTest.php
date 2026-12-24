@@ -93,7 +93,7 @@ final class HeartbeatTest extends ApiTestCase
 
     public function testQueuedReplayFromAnOutageIsAccepted(): void
     {
-        // Spec 3: the agent persists during a central outage and forwards later — old stamps are data, not errors.
+        // The agent persists during a central outage and forwards later — old stamps are data, not errors.
         $device = $this->provision('Pi One');
         [$status, $body] = $this->call('POST', '/heartbeat', [
             'schema_version' => 1,

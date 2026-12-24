@@ -79,7 +79,7 @@ final class Mailer
         return function (string $to, string $subject, array $headers, string $message): bool {
             // A host without sendmail makes mail() warn and fail anyway: say no
             // without touching the mail path. The delivery record tells the truth
-            // either way (spec 10).
+            // either way.
             $sendmail = trim(explode(' ', (string)ini_get('sendmail_path'))[0]);
             if ($sendmail === '' || !is_file($sendmail)) {
                 return false;

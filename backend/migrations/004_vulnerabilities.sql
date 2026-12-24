@@ -1,5 +1,5 @@
 -- Trivy scans and normalized findings. A finding resolves only through a successful comparable scan,
--- never because one scan failed or omitted the target (spec section 5.4).
+-- never because one scan failed or omitted the target.
 CREATE TABLE {p}trivy_scans (
     id INT UNSIGNED NOT NULL AUTO_INCREMENT,
     device_id INT UNSIGNED NOT NULL,

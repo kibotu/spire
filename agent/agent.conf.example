@@ -1,0 +1,7 @@
+# /etc/spire-agent/agent.conf - the token lives next to this file, in `token`.
+SPIRE_URL='https://spire.example.com'
+DEVICE_ID='raspi-01'
+
+# Units that must be running. You get mail when one of them is not.
+# Every other unit that fails shows up in the portal by itself.
+SERVICES='ssh'

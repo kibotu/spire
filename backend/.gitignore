@@ -1,8 +1,0 @@
-vendor/
-build/
-logs/
-.phpunit.result.cache
-.phpunit.cache/
-spire-deploy-lftp.txt
-spire-ca.crt
-secrets.yml

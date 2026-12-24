@@ -6,18 +6,20 @@ namespace Spire;
 /**
  * The API front controller: three ways in — a device token opens ingestion, an admin browser
  * session or the service key opens the portal side. Nothing throws out of here: every failure
- * becomes a JSON error (spec sections 6 and 7).
+ * becomes a JSON error.
  */
 final class Api
 {
-    public const VERSION = '1.0.1';
+    public const VERSION = '2.0.0';
     public const BASE = '/api/v1';
 
     public readonly Router $router;
     private readonly Devices $devices;
     private readonly Ingestion $ingestion;
     private readonly Alerts $alerts;
-    private readonly Portal $portal;
+    private readonly Overview $overview;
+    private readonly Activity $activity;
+    private readonly Findings $findings;
     private readonly Sessions $sessions;
     private readonly Audit $audit;
     private readonly Migrator $migrator;
@@ -25,13 +27,15 @@ final class Api
     private readonly Digest $digest;
 
     /** @param int|null $ingestPerMinute lowers the per-device ingestion limit (tests); null = production default */
-    public function __construct(private readonly Config $config, Db $db, ?string $migrationsDir = null, ?int $ingestPerMinute = null)
+    public function __construct(private readonly Config $config, private readonly Db $db, ?string $migrationsDir = null, ?int $ingestPerMinute = null)
     {
         $this->audit = new Audit($db);
         $this->devices = new Devices($db, $this->audit);
         $this->ingestion = new Ingestion($db, $this->devices, $ingestPerMinute ?? 120, 2000);
         $this->alerts = new Alerts($db, new Mailer($config), $config);
-        $this->portal = new Portal($db);
+        $this->overview = new Overview($db);
+        $this->activity = new Activity($db, $config);
+        $this->findings = new Findings($db);
         $this->sessions = new Sessions($db, $config);
         $this->retention = new Retention($db, $config);
         $this->digest = new Digest($db, new Mailer($config), $config);
@@ -59,27 +63,13 @@ final class Api
                 sessionToken: $sessionToken,
             );
             $response = $this->router->dispatch($r);
-            // No cron on shared hosting: alert evaluation and retention ride along on API traffic now and then.
-            // Maintenance must never turn a successful request into a 500. The piggyback
-            // is production behaviour only: `app.piggyback.enabled: false` (set by the
-            // test suite) keeps it from racing the tests' own assertions.
-            $background = static function (callable $job): void {
-                try {
-                    $job();
-                } catch (\Throwable $e) {
-                    error_log((string)$e);
-                }
-            };
-            $piggyback = (bool)$this->config->get('app.piggyback.enabled', true);
-            if ($piggyback && random_int(1, 100) === 1) {
-                $background(fn() => $this->alerts->evaluate());
-            }
-            if ($piggyback && random_int(1, 200) === 1) {
-                $background(fn() => $this->retention->expire());
-            }
-            // The daily digest rides along too; digest_log guards it to once a day.
-            if ($piggyback && random_int(1, 50) === 1) {
-                $background(fn() => $this->digest->maybe());
+            // A heartbeat keeps the clock: with devices reporting every minute there is always
+            // one to evaluate on, and no cron to set up. Cron adds only the case where every
+            // device goes silent at once (bin/evaluate-alerts.php).
+            if ($r->path === '/heartbeat' && $response->status === 200 && $this->config->get('app.piggyback.enabled', true)) {
+                $this->background('evaluate', 50, fn() => $this->alerts->evaluate());
+                $this->background('digest', 600, fn() => $this->digest->maybe());
+                $this->background('expire', 86_400, fn() => $this->retention->expire());
             }
             return $response;
         } catch (HttpError $e) {
@@ -87,6 +77,18 @@ final class Api
         } catch (\Throwable $e) {
             error_log((string)$e);
             return new Response(500, ['error' => ['code' => 'internal', 'message' => 'Something went wrong on our side.']]);
+        }
+    }
+
+    /** Runs a job if its interval has passed. The UPDATE is the lock: only one request wins it. */
+    private function background(string $name, int $interval, callable $job): void
+    {
+        try {
+            if ($this->db->run('UPDATE {p}jobs SET ran_at = NOW() WHERE name = ? AND ran_at <= DATE_SUB(NOW(), INTERVAL ? SECOND)', [$name, $interval]) === 1) {
+                $job();
+            }
+        } catch (\Throwable $e) {
+            error_log("job $name: $e"); // maintenance must never turn a good heartbeat into an error
         }
     }
 
@@ -141,10 +143,12 @@ final class Api
             ]);
         });
 
-        // Ingestion (spec section 7): every call needs the calling device's own token.
+        // Ingestion: every call needs the calling device's own token.
         $r->add('POST', '/heartbeat', fn(Request $q) => $this->ingestion->heartbeat($q, $device($q)));
         $r->add('POST', '/metrics', fn(Request $q) => $this->ingestion->metrics($q, $device($q)));
         $r->add('POST', '/inventory', fn(Request $q) => $this->ingestion->inventory($q, $device($q)));
+        $r->add('POST', '/updates', fn(Request $q) => $this->ingestion->updates($q, $device($q)));
+        $r->add('POST', '/listeners', fn(Request $q) => $this->ingestion->listeners($q, $device($q)));
         $r->add('POST', '/service-checks', fn(Request $q) => $this->ingestion->serviceChecks($q, $device($q)));
         $r->add('POST', '/events', fn(Request $q) => $this->ingestion->events($q, $device($q)));
         $r->add('POST', '/trivy', fn(Request $q) => $this->ingestion->trivy($q, $device($q)));
@@ -152,7 +156,7 @@ final class Api
         // Portal side (admin session, service key, or the read-only api key).
         $r->add('GET', '/admin/summary', function (Request $q) use ($admin) {
             $admin($q);
-            return new Response(200, $this->portal->summary());
+            return new Response(200, $this->overview->fleet());
         });
         $r->add('GET', '/admin/devices', function (Request $q) use ($admin) {
             $admin($q);
@@ -160,7 +164,7 @@ final class Api
         });
         $r->add('GET', '/admin/devices/{key}', function (Request $q) use ($admin) {
             $admin($q);
-            return new Response(200, $this->portal->device($q->params['key']) ?? throw new HttpError(404, 'not_found', 'No such device.'));
+            return new Response(200, $this->overview->device($q->params['key']) ?? throw new HttpError(404, 'not_found', 'No such device.'));
         });
         $r->add('POST', '/admin/devices', function (Request $q) use ($write) {
             $write($q);
@@ -187,28 +191,30 @@ final class Api
         // the markdown is written for coding agents ("show only fixable, fix all now").
         $r->add('GET', '/admin/trivy/findings', function (Request $q) use ($admin) {
             $admin($q);
-            return new Response(200, $this->portal->findings($q->query));
+            return new Response(200, $this->findings->findings($q->query));
         });
         $r->add('GET', '/admin/trivy/report.md', function (Request $q) use ($admin) {
             $admin($q);
-            return new Response(200, $this->portal->report($q->query), [
+            return new Response(200, $this->findings->report($q->query), [
                 'Content-Type' => 'text/markdown; charset=utf-8',
                 'Content-Disposition' => 'attachment; filename="report.md"',
             ], true);
         });
         $r->add('GET', '/admin/alerts', function (Request $q) use ($admin) {
             $admin($q);
-            return new Response(200, ['items' => $this->portal->alerts((int)($q->query['limit'] ?? 50))]);
+            return new Response(200, ['items' => $this->overview->alerts((int)($q->query['limit'] ?? 50))]);
         });
-        $r->add('GET', '/admin/events', function (Request $q) use ($admin) {
-            $admin($q);
-            return new Response(200, ['items' => $this->portal->events((int)($q->query['limit'] ?? 20), isset($q->query['device']) ? (string)$q->query['device'] : null)]);
+        $r->add('POST', '/admin/alerts/{id}/acknowledge', function (Request $q) use ($write) {
+            $write($q);
+            $id = (int)$q->params['id'];
+            $this->alerts->acknowledge($id) || throw new HttpError(404, 'not_found', 'No such open alert.');
+            $this->audit->write('admin', 'alert.acknowledge', (string)$id);
+            return new Response(204);
         });
-        // The cross-device access timeline: every device's security events, newest
-        // first, flagged. Filters: device, src, type, hours, flagged, limit.
-        $r->add('GET', '/admin/timeline', function (Request $q) use ($admin) {
+        // Who did what. Filters: device, who, kind, src, q, hours, attention=1.
+        $r->add('GET', '/admin/activity', function (Request $q) use ($admin) {
             $admin($q);
-            return new Response(200, $this->portal->timeline($q->query));
+            return new Response(200, $this->activity->feed($q->query));
         });
         $r->add('POST', '/admin/evaluate', function (Request $q) use ($write) {
             $write($q);

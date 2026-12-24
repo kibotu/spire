@@ -1,0 +1,11 @@
+[Unit]
+Description=Spire agent: heartbeat, metrics and access events, every minute
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=spire-agent@report.service
+
+[Install]
+WantedBy=timers.target

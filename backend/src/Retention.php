@@ -4,19 +4,16 @@ declare(strict_types=1);
 namespace Spire;
 
 /**
- * Retention (spec sections 8 and 17). The defaults below are the spec's starting values;
- * a `retention:` block in secrets.yml overrides any of them. Open findings and open alerts
- * are never deleted — they are work, not history.
+ * Deletes history past its age. A `retention:` block in secrets.yml overrides any default.
+ * Open findings and open alerts are never deleted: they are work, not history.
  */
 final class Retention
 {
     public const DEFAULTS = [
         'metric_samples_days' => 7,
-        'metric_rollups_days' => 90,
         'heartbeat_days' => 60,
         'service_check_days' => 30,
         'security_event_days' => 180,
-        'network_event_days' => 14,
         'vulnerability_history_days' => 365,
         'alert_history_days' => 365,
         'audit_log_days' => 30,
@@ -31,11 +28,9 @@ final class Retention
         $jobs = [
             // table => [age column, retention key, extra condition]
             'metric_samples' => ['observed_at', 'metric_samples_days', ''],
-            'metric_rollups' => ['bucket', 'metric_rollups_days', ''],
             'heartbeats' => ['received_at', 'heartbeat_days', ''],
             'service_checks' => ['received_at', 'service_check_days', ''],
             'security_events' => ['received_at', 'security_event_days', ''],
-            'network_events' => ['received_at', 'network_event_days', ''],
             'trivy_findings' => ['first_seen_at', 'vulnerability_history_days', " AND status = 'resolved'"],
             'alerts' => ['opened_at', 'alert_history_days', " AND status = 'resolved'"],
             // Failed logins are noise anyone can generate; the rest of the trail is evidence.

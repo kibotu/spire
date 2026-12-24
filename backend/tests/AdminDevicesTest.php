@@ -35,7 +35,7 @@ final class AdminDevicesTest extends ApiTestCase
         $device = $this->provision('Docker Runner');
         [$status, $body] = $this->call('GET', '/admin/devices/' . $device['device_key'], null, $this->service());
         $this->assertSame(200, $status);
-        $this->assertArrayHasKey('heartbeats', $body);
+        $this->assertArrayHasKey('verdicts', $body);
         $this->assertArrayHasKey('services', $body);
         [$status] = $this->call('GET', '/admin/devices/no-such-device', null, $this->service());
         $this->assertSame(404, $status);
@@ -104,10 +104,10 @@ final class AdminDevicesTest extends ApiTestCase
         [$status] = $this->call('DELETE', '/admin/devices/' . $gone['device_key'], null, $this->service());
         $this->assertSame(204, $status);
         [$status, $body] = $this->call('GET', '/admin/summary', null, $this->service());
-        $keys = array_column($body['items'], 'device_key');
+        $keys = array_column($body['devices'], 'device_key');
         $this->assertContains($keep['device_key'], $keys);
         $this->assertNotContains($gone['device_key'], $keys, 'a removed device leaves the portal list');
-        $this->assertSame(1, $body['devices']['total'], 'the counts follow the visible devices');
+        $this->assertCount(1, $keys);
     }
 
     public function testMigrateOnAFreshDatabase(): void

@@ -7,7 +7,11 @@ Set-Location $PSScriptRoot
 
 if ($Command -eq 'down') { docker compose down; exit 0 }
 
-# No composer on the laptop: a throwaway container builds vendor/ (the same recipe deploy.ps1 uses).
+# Docker is all this needs: PHP and Composer run in a throwaway container.
+if (-not (Test-Path secrets.yml)) {
+    docker run --rm -v "$($PWD.Path):/app" -w /app composer:2 php bin/new-secrets.php
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+}
 if (-not (Test-Path vendor)) {
     Write-Host '  installing dependencies (composer container)...'
     docker run --rm -v "$($PWD.Path):/app" -w /app composer:2 install --no-interaction | Out-Null
@@ -22,4 +26,4 @@ Write-Host ''
 Write-Host '  Portal   http://localhost:18081/  (sign-in: production.admin_email + admin_password_hash;'
 Write-Host '         locally /dev-login.php signs in without one)'
 Write-Host '  API      http://localhost:18081/api/v1/health'
-Write-Host '  Devices  provision with POST /api/v1/admin/devices (service key), then report with X-Device-Token'
+Write-Host '  Devices  add one on http://localhost:18081/devices.php, or fill in a demo: docker compose exec web php bin/seed-demo.php'

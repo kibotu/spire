@@ -5,7 +5,7 @@ namespace Spire;
 
 /**
  * The device registry: stable generated IDs (never derived from hostname or IP), one credential
- * per device with only its SHA-256 at rest, rotation and revocation (spec sections 4 and 6).
+ * per device with only its SHA-256 at rest, rotation and revocation.
  */
 final class Devices
 {
@@ -68,7 +68,7 @@ final class Devices
         $id = (int)$device['id'];
         // FK cascades take services, inventory and trivy scans+findings with the device row;
         // these tables have no FK, so they go first.
-        foreach (['heartbeats', 'service_checks', 'security_events', 'network_events', 'metric_samples', 'metric_rollups', 'alerts'] as $table) {
+        foreach (['heartbeats', 'service_checks', 'security_events', 'metric_samples', 'alerts'] as $table) {
             $this->db->run("DELETE FROM {p}{$table} WHERE device_id = ?", [$id]);
         }
         $this->db->run('DELETE FROM {p}devices WHERE id = ?', [$id]);

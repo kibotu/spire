@@ -1,8 +1,8 @@
 <?php
 declare(strict_types=1);
 
-// Evaluate every alert rule once (stale devices, failed services). Cron: every minute, or rely
-// on the piggyback in Api::handle where hosting has no cron. Usage: php bin/evaluate-alerts.php
+// Evaluates every alert rule once. Heartbeats already do this, so cron is optional: it covers the
+// one case they cannot, every device going silent at once. Cron: * * * * *
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 

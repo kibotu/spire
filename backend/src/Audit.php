@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Spire;
 
-/** Who did what, when — admin logins, device provisioning, migrations. Evidence quality is a design concern (spec §6). */
+/** Who did what, when — admin logins, device provisioning, migrations. Evidence quality is a design concern. */
 final class Audit
 {
     public function __construct(private readonly Db $db) {}
