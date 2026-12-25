@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Installing the agent no longer needs git on the device, and can be repeated.
+- The README is split into setting up once and everyday use, and names every tool a deploy needs.
+
+### Fixed
+
+- `deploy.sh` says so when `rsync` is missing, before it starts.
+
 ## [2.0.0] - 2026-12-24
 
 Spire now answers three questions on one page: patched, running, hacked? The old pages were

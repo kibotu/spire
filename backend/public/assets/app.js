@@ -154,7 +154,7 @@ function showToken(name, { device_key: key, token }) {
   dialog.querySelector('[data-name]').textContent = name;
   dialog.querySelector('[data-token]').textContent = token;
   dialog.querySelector('[data-command]').textContent =
-    `git clone --depth 1 --branch v${version} https://github.com/kibotu/spire /tmp/spire\nsudo sh /tmp/spire/agent/install.sh --url ${url} --device ${key}`;
+    `curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v${version}.tar.gz | tar xz -C /tmp\nsudo sh /tmp/spire-${version}/agent/install.sh --url ${url} --device ${key}`;
   dialog.addEventListener('close', () => location.reload(), { once: true });
   dialog.showModal();
 }

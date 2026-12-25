@@ -9,11 +9,12 @@ Add the device on Spire's **Devices** page first. The page shows this command wi
 values, and the token it asks for:
 
 ```bash
-git clone --depth 1 --branch v2.0.0 https://github.com/kibotu/spire /tmp/spire
-sudo sh /tmp/spire/agent/install.sh --url https://spire.example.com --device attic-pi-1a2b
+curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.0.0.tar.gz | tar xz -C /tmp
+sudo sh /tmp/spire-2.0.0/agent/install.sh --url https://spire.example.com --device attic-pi-1a2b
 ```
 
-It needs systemd, `bash`, `curl` and `jq`, and installs the last three itself where there's `apt`.
+The download needs `curl` (`sudo apt install curl`). The agent itself needs systemd, `bash` and
+`jq`, and installs the last two where there's `apt`.
 
 | Option | What |
 |---|---|
@@ -21,13 +22,20 @@ It needs systemd, `bash`, `curl` and `jq`, and installs the last three itself wh
 | `--token-file FILE` | Read the token from a file instead of asking |
 | `--uninstall` | Remove the agent, its settings and its state |
 
-**Upgrade:** fetch the new version and run `install.sh` without options. It keeps your settings.
-
-**Vulnerabilities:** install [Trivy](https://trivy.dev), then run `install.sh` again.
+**Vulnerabilities:** install [Trivy](https://trivy.dev), then run `install.sh` again, without options.
 
 **With Ansible or similar:** write `/etc/spire-agent/agent.conf`
 ([example](agent.conf.example)) and `/etc/spire-agent/token` (mode 0600), then run
 `install.sh` without options.
+
+## Upgrade
+
+The same two lines with the new version, and no options. It keeps your settings and the token:
+
+```bash
+curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.0.0.tar.gz | tar xz -C /tmp
+sudo sh /tmp/spire-2.0.0/agent/install.sh
+```
 
 ## What it sends
 

@@ -33,47 +33,108 @@ Devices only talk outwards. Nothing new listens on them, and Spire can't reach i
 The portal runs on ordinary PHP hosting. The agent is one bash script, for any Linux with
 systemd. Pending updates are read from `apt`, so on other distributions "Patched?" stays unknown.
 
+**Where do you want to go?**
+
+- Just curious: [Try it](#try-it), five minutes, nothing to configure
+- For real: [Set up, once](#set-up-once)
+- It's running, and there's a new machine: [Add a device](#add-a-device)
+- Everything else, later: [Everyday use](#everyday-use)
+
 ## Try it
 
-All you need is Docker.
+All you need is git and [Docker](https://www.docker.com/products/docker-desktop/), up and running.
 
 ```bash
-git clone https://github.com/kibotu/spire && cd spire/backend
+git clone https://github.com/kibotu/spire
+cd spire/backend
 ./run.sh                                             # Windows: .\run.ps1
 docker compose exec web php bin/seed-demo.php        # made-up devices, a month of history
 ```
 
 Open <http://localhost:18081/dev-login.php>. `./run.sh down` stops it.
 
-## Run it for real
+Windows says that running scripts is disabled? Allow your own once, then try again:
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
 
-You need a web host with PHP 8.3 or newer, MySQL 8.4 or MariaDB 10.11 (those two are tested),
-and HTTPS.
+## Set up, once
 
-1. `./run.sh` wrote `backend/secrets.yml` with fresh keys. Fill in your address, your mail,
-   the database and the FTP account. Every setting is explained in the file.
-2. Choose a password and put its hash into `production.admin_password_hash`:
+**What you need**
 
-   ```bash
-   docker compose exec web php -r 'echo password_hash("your password", PASSWORD_DEFAULT);'
-   ```
+| Where | What |
+|---|---|
+| Web host | PHP 8.3 or newer, MySQL 8.4 or MariaDB 10.11 (those two are tested), HTTPS, FTP with TLS |
+| Windows | Docker Desktop, [Git for Windows](https://git-scm.com/download/win), and lftp: `choco install lftp` ([Chocolatey](https://chocolatey.org/install), as administrator) |
+| macOS, Linux | Docker, and `php`, `composer`, `lftp`, `rsync` and `curl`: `brew install php composer lftp rsync`, or your package manager |
 
-3. `./deploy.sh` (Windows: `.\deploy.ps1`) tests, uploads, migrates the database and checks
-   the result. Add `--dry-run` to only look.
+**1. Run it locally first**, as in [Try it](#try-it). That also writes `backend/secrets.yml` with
+fresh keys. This file is yours alone: git ignores it, so back it up in your password manager.
+
+**2. At your web host**, create an empty database, and point your domain at the folder
+`<your domain>/public` in your FTP account. For `spire.example.com` that's
+`spire.example.com/public`. The folder appears with the first deploy.
+
+**3. Fill in `backend/secrets.yml`.** Every setting is explained in there. These are the ones you need:
+
+| Setting | What |
+|---|---|
+| `app.base_url` | Spire's address, like `https://spire.example.com/` |
+| `production.admin_email` | You. Sign-in and alert mails |
+| `production.admin_password_hash` | See below |
+| `database.host`, `name`, `user`, `password` | From your web host |
+| `ftp.host`, `user`, `password`, `remote_path` | From your web host |
+
+For the hash, run this in `backend` and type the password you want to sign in with. Put what it
+prints between the quotes:
+
+```bash
+docker compose exec web php -r "echo password_hash(readline('Password: '), PASSWORD_DEFAULT), PHP_EOL;"
+```
+
+**4. Look first, then deploy**, still in `backend`:
+
+```bash
+./deploy.sh --dry-run        # Windows: .\deploy.ps1 --dry-run
+./deploy.sh                  # Windows: .\deploy.ps1
+```
+
+It tests, uploads, sets up the database and checks the result. When it says `Deployed.`, open your
+address and sign in. Next, [add a device](#add-a-device).
 
 No FTP? Upload `public`, `src`, `migrations`, `bin`, `vendor` and `secrets.yml` yourself,
 serve only `public`, and run `php bin/migrate.php`.
 
 ## Add a device
 
-Open **Devices**, give it a name, and run the command it shows you on the device. It asks for
-the token, which you see exactly once. A minute later the device is on the home page.
+Any Linux machine with systemd. It needs `curl`, which most have (`sudo apt install curl` if not).
 
-Install [Trivy](https://trivy.dev) on the device as well if you want known vulnerabilities.
-More about the agent, and how to install it with a tool like Ansible, in
-[agent/README.md](agent/README.md).
+1. In Spire, open **Devices**, give it a name and press **Add device**.
+2. Spire shows a command and a token. Copy the token, you see it only this once.
+3. Log in to the device and run the command. When it asks for the token, paste it. Nothing
+   appears while you do, that's on purpose.
+4. `heartbeat accepted` means it worked. The device is on the home page within a minute.
 
-## When you get mail
+Closed the window too early? **New token** on the Devices page shows both again.
+
+Want known vulnerabilities too? Install [Trivy](https://trivy.dev) on the device, then run the
+[two upgrade lines](agent/README.md#upgrade).
+
+Many devices, or a tool like Ansible? See [agent/README.md](agent/README.md).
+
+## Everyday use
+
+Most days: nothing. Spire writes when it needs you. Otherwise:
+
+| You want to | Do this |
+|---|---|
+| know if all is well | Open the home page. What needs you is at the top, with the command that fixes it |
+| confirm that something was you | Press "I know about this" on the alert |
+| check that a device can report | On the device: `sudo spire-agent status` |
+| replace a token | **Devices**, "New token". On the device, run the command it shows, plus your `--services` if you set any |
+| retire a device | **Devices**, "Remove". Its history stays until you delete that too |
+| change a setting | Edit `backend/secrets.yml` and deploy again |
+| update Spire | `git pull`, check [CHANGELOG.md](CHANGELOG.md), deploy again. Then [upgrade the agents](agent/README.md#upgrade) |
+
+### When you get mail
 
 | When | What |
 |---|---|
@@ -113,7 +174,7 @@ Found a hole? Please report it privately, through the repository's Security tab.
 
 ```bash
 cd backend
-./test.sh                        # everything
+./test.sh                        # everything. Windows: .\test.ps1
 ./test.sh --filter AlertsTest    # one part
 ```
 

@@ -27,7 +27,7 @@ die()  { printf '  \033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "$1 is required ($2)"; }
 secret() { php bin/secret.php "$1"; }   # secrets.yml is the single source of truth
 
-need php "brew install php"; need composer "brew install composer"; need lftp "brew install lftp"; need curl "curl"
+need php "brew install php"; need composer "brew install composer"; need lftp "brew install lftp"; need rsync "brew install rsync"; need curl "curl"
 [[ -f secrets.yml ]] || die "secrets.yml missing"
 SERVICE_KEY=$(secret production.service_key)
 [[ ${#SERVICE_KEY} -ge 32 ]] || die "secrets.yml has no production.service_key (php -r 'echo bin2hex(random_bytes(24));')"

@@ -44,8 +44,12 @@ History before this overhaul lives in git and [CHANGELOG.md](CHANGELOG.md).
   - check: a clean checkout on Linux goes from nothing to green tests and a demo with Docker alone; no real identifiers in tracked files here.
 - [x] **9. Final pass**: upgrade from 1.0.1 with 238,000 finding rows (2.3 s), full suite on MariaDB and MySQL, the documented install on a fresh machine.
 
+- [x] **10. Setup that's hard to get wrong**, after the first real rollout. Both READMEs split into
+      set up once and everyday use. Agent install without git. All deploy tools named. The Ansible project
+      gets a `pis` command instead of long docker lines, and can print its public key again.
+  - check: the `pis` commands on a clean copy against a stand-in Pi, including the failures from the rollout;
+    the agent download on a bare Debian without git; the full suite here. Not run: a real deploy, a real Pi.
+
 ## Next, by the owner
 
-1. Commit, push, tag `v2.0.0`. Devices fetch the agent from that tag.
-2. Deploy.
-3. Install the agent on the devices.
+1. Commit, push and deploy step 10. The new install command works with the existing `v2.0.0` tag.
