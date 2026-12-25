@@ -27,6 +27,18 @@ final class Devices
         return ['device_key' => $key, 'token' => $token];
     }
 
+    /** Change what the device is for. An empty role clears it. */
+    public function updateRole(string $deviceKey, string $role): bool
+    {
+        $device = $this->findByKey($deviceKey);
+        if ($device === null) {
+            return false;
+        }
+        $this->db->run('UPDATE {p}devices SET role = ? WHERE id = ?', [mb_substr($role, 0, 40), (int)$device['id']]);
+        $this->audit->write('admin', 'device.role', $deviceKey);
+        return true;
+    }
+
     /** Rotation: the current credential stops working at once, a new one is issued (also once). */
     public function rotate(string $deviceKey): ?array
     {

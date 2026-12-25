@@ -9,8 +9,8 @@ Add the device on Spire's **Devices** page first. The page shows this command wi
 values, and the token it asks for:
 
 ```bash
-curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.0.0.tar.gz | tar xz -C /tmp
-sudo sh /tmp/spire-2.0.0/agent/install.sh --url https://spire.example.com --device attic-pi-1a2b
+curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.1.0.tar.gz | tar xz -C /tmp
+sudo sh /tmp/spire-2.1.0/agent/install.sh --url https://spire.example.com --device attic-pi-1a2b
 ```
 
 The download needs `curl` (`sudo apt install curl`). The agent itself needs systemd, `bash` and
@@ -33,8 +33,8 @@ The download needs `curl` (`sudo apt install curl`). The agent itself needs syst
 The same two lines with the new version, and no options. It keeps your settings and the token:
 
 ```bash
-curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.0.0.tar.gz | tar xz -C /tmp
-sudo sh /tmp/spire-2.0.0/agent/install.sh
+curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.1.0.tar.gz | tar xz -C /tmp
+sudo sh /tmp/spire-2.1.0/agent/install.sh
 ```
 
 ## What it sends

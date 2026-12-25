@@ -30,6 +30,19 @@ final class AdminDevicesTest extends ApiTestCase
         $this->assertSame(422, $status);
     }
 
+    public function testRoleCanBeChanged(): void
+    {
+        $device = $this->provision('Docker Runner', 'ai-control');
+        [$status] = $this->call('POST', '/admin/devices/' . $device['device_key'] . '/role', ['role' => 'web shop'], $this->service());
+        $this->assertSame(204, $status);
+        $this->assertSame('web shop', $this->deviceRow($device['device_key'])['role']);
+        [$status] = $this->call('POST', '/admin/devices/' . $device['device_key'] . '/role', ['role' => ''], $this->service());
+        $this->assertSame(204, $status);
+        $this->assertSame('', $this->deviceRow($device['device_key'])['role'], 'an empty role clears it');
+        [$status] = $this->call('POST', '/admin/devices/no-such-device/role', ['role' => 'x'], $this->service());
+        $this->assertSame(404, $status);
+    }
+
     public function testDeviceDetailEndpoint(): void
     {
         $device = $this->provision('Docker Runner');

@@ -10,7 +10,7 @@ namespace Spire;
  */
 final class Api
 {
-    public const VERSION = '2.0.0';
+    public const VERSION = '2.1.0';
     public const BASE = '/api/v1';
 
     public readonly Router $router;
@@ -170,6 +170,12 @@ final class Api
             $write($q);
             $body = $q->json();
             return new Response(201, $this->devices->provision((string)($body['name'] ?? ''), (string)($body['role'] ?? '')));
+        });
+        $r->add('POST', '/admin/devices/{key}/role', function (Request $q) use ($write) {
+            $write($q);
+            $body = $q->json();
+            $this->devices->updateRole($q->params['key'], (string)($body['role'] ?? '')) || throw new HttpError(404, 'not_found', 'No such device.');
+            return new Response(204);
         });
         $r->add('POST', '/admin/devices/{key}/rotate', function (Request $q) use ($write) {
             $write($q);

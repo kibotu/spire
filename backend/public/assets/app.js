@@ -161,6 +161,12 @@ function showToken(name, { device_key: key, token }) {
 
 const actions = {
   acknowledge: async (button) => { await api('POST', `/admin/alerts/${button.dataset.acknowledge}/acknowledge`); location.reload(); },
+  editRole: async (button) => {
+    const role = prompt(`What is ${button.dataset.label} for? Empty clears it.`, button.dataset.role);
+    if (role === null) return;
+    await api('POST', `/admin/devices/${button.dataset.editRole}/role`, { role });
+    location.reload();
+  },
   copy: (button) => copy(button, button.dataset.copy),
   copyFrom: (button) => copy(button, document.querySelector(`[data-${button.dataset.copyFrom}]`).textContent),
   rotate: async (button) => {

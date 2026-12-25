@@ -51,6 +51,8 @@ final class AuthTiersTest extends ApiTestCase
         $this->assertSame(403, $status);
         [$status] = $this->call('DELETE', '/admin/devices/whatever/purge', null, $this->apiKeyHeaders());
         $this->assertSame(403, $status);
+        [$status] = $this->call('POST', '/admin/devices/whatever/role', ['role' => 'x'], $this->apiKeyHeaders());
+        $this->assertSame(403, $status);
     }
 
     public function testApiKeyCannotIngest(): void

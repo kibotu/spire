@@ -89,7 +89,7 @@ function page(string $title, string $body, bool $signedIn = false, bool $live = 
 <main<?= $live ? ' data-live' : '' ?>>
 <?= $body ?>
 </main>
-<footer>Spire v<?= e(Spire\Api::VERSION) ?></footer>
+<footer><a href="https://github.com/kibotu/spire/releases/tag/v<?= e(Spire\Api::VERSION) ?>">Spire v<?= e(Spire\Api::VERSION) ?></a></footer>
 <?php if ($signedIn): ?>
 <script src="/assets/d3.min.js"></script>
 <script src="/assets/app.js?v=<?= e(Spire\Api::VERSION) ?>"></script>

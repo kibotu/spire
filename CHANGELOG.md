@@ -5,12 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-25
+
+### Added
+
+- The Devices page can change what a device is for: an **Edit role** button per device.
 
 ### Changed
 
 - Installing the agent no longer needs git on the device, and can be repeated.
 - The README is split into setting up once and everyday use, and names every tool a deploy needs.
+- The footer's version links to its release on GitHub.
 
 ### Fixed
 

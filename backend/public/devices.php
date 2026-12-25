@@ -23,7 +23,7 @@ if ($devices === []) {
         $on = (bool)$d['enabled'];
         $body .= '<tr' . ($on ? '' : ' class="removed"') . '><td><a href="/device.php?d=' . e(urlencode((string)$d['device_key'])) . '">' . e($d['name']) . '</a> <span class="muted">' . e($d['role']) . '</span><br><code>' . e($d['device_key']) . '</code></td>'
             . '<td>' . e($d['agent_version'] ?: '–') . '</td><td>' . ($on ? ago($d['last_seen_at'], 'never') : 'removed') . '</td><td class="row-actions">'
-            . ($on ? '<button type="button" class="small" data-rotate="' . e($d['device_key']) . '" data-label="' . e($d['name']) . '">New token</button> <button type="button" class="small" data-remove="' . e($d['device_key']) . '" data-label="' . e($d['name']) . '">Remove</button>'
+            . ($on ? '<button type="button" class="small" data-edit-role="' . e($d['device_key']) . '" data-label="' . e($d['name']) . '" data-role="' . e($d['role']) . '">Edit role</button> <button type="button" class="small" data-rotate="' . e($d['device_key']) . '" data-label="' . e($d['name']) . '">New token</button> <button type="button" class="small" data-remove="' . e($d['device_key']) . '" data-label="' . e($d['name']) . '">Remove</button>'
                 : '<button type="button" class="small" data-purge="' . e($d['device_key']) . '" data-label="' . e($d['name']) . '">Delete its data</button>') . '</td></tr>';
     }
     $body .= '</tbody></table></div><p class="muted">Removing a device locks it out at once and keeps its history. Deleting its data cannot be undone.</p>';
