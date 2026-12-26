@@ -27,6 +27,7 @@ jobs:
       - run: shellcheck -S warning agent/bin/spire-agent agent/install.sh
       - run: bash agent/tests/events.sh
       - run: bash agent/tests/delivery.sh
+      - run: bash agent/tests/updates.sh
       - name: One version for both halves
         run: grep -qF "VERSION = '$(cat agent/VERSION)'" backend/src/Api.php
 

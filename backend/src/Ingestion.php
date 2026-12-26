@@ -246,6 +246,7 @@ final class Ingestion
             $this->time($body['index_at'] ?? null, 'index_at'),
             $this->time($body['last_upgrade_at'] ?? null, 'last_upgrade_at'),
             $this->time($body['last_full_upgrade_at'] ?? null, 'last_full_upgrade_at'),
+            $this->time($body['last_run_at'] ?? null, 'last_run_at'),
             $reboot ? 1 : 0,
             $observedAt,
         ];
@@ -272,8 +273,8 @@ final class Ingestion
                 return; // a late delivery must not bring back updates that are already installed
             }
             $this->db->run(
-                'REPLACE INTO {p}update_status (device_id, manager, index_at, last_upgrade_at, last_full_upgrade_at, reboot_required, observed_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)',
+                'REPLACE INTO {p}update_status (device_id, manager, index_at, last_upgrade_at, last_full_upgrade_at, last_run_at, reboot_required, observed_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                 [$deviceId, ...$status],
             );
             $since = array_column($this->db->all('SELECT package_name, first_seen_at FROM {p}pending_updates WHERE device_id = ?', [$deviceId]), 'first_seen_at', 'package_name');

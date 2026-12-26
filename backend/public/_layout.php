@@ -242,5 +242,5 @@ function pendingTable(array $rows): string
 function updateFacts(array $d): string
 {
     return '<dl class="facts"><div><dt>Last update</dt><dd>' . ago($d['last_upgrade_at'], 'unknown') . '</dd></div><div><dt>Last full upgrade</dt><dd>' . ago($d['last_full_upgrade_at'], 'unknown')
-        . '</dd></div><div><dt>Package lists</dt><dd>' . ago($d['index_at'], 'unknown') . '</dd></div><div><dt>Reboot</dt><dd>' . ((int)$d['reboot_required'] === 1 ? 'needed' : ($d['updates_at'] === null ? 'unknown' : 'not needed')) . '</dd></div></dl>';
+        . '</dd></div><div><dt>Update job</dt><dd>' . ago($d['last_run_at'], 'unknown') . '</dd></div><div><dt>Package lists</dt><dd>' . ago($d['index_at'], 'unknown') . '</dd></div><div><dt>Reboot</dt><dd>' . ((int)$d['reboot_required'] === 1 ? 'needed' : ($d['updates_at'] === null ? 'unknown' : 'not needed')) . '</dd></div></dl>';
 }

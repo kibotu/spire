@@ -38,10 +38,19 @@ final class AgentReportsTest extends ApiTestCase
     public function testNeverAndUnknownStayEmpty(): void
     {
         $device = $this->provision();
-        $this->assertSame(200, $this->report($device, 'updates', ['manager' => 'apt', 'packages' => [], 'index_at' => null, 'last_full_upgrade_at' => null]));
-        $row = $this->db->one('SELECT index_at, last_full_upgrade_at FROM {p}update_status');
+        $this->assertSame(200, $this->report($device, 'updates', ['manager' => 'apt', 'packages' => [], 'index_at' => null, 'last_full_upgrade_at' => null, 'last_run_at' => null]));
+        $row = $this->db->one('SELECT index_at, last_full_upgrade_at, last_run_at FROM {p}update_status');
         $this->assertNull($row['index_at']);
         $this->assertNull($row['last_full_upgrade_at']);
+        $this->assertNull($row['last_run_at']);
+    }
+
+    public function testTheLastUpdateRunIsRemembered(): void
+    {
+        $device = $this->provision();
+        $this->assertSame(200, $this->report($device, 'updates', ['packages' => [], 'last_run_at' => gmdate('c', time() - 3 * 3600)]));
+        $row = $this->db->one('SELECT last_run_at FROM {p}update_status');
+        $this->assertGreaterThan(time() - 4 * 3600, strtotime($row['last_run_at'] . ' UTC'), 'when the daily job last finished cleanly');
     }
 
     public function testBadUpdateReportsAreRefusedWhole(): void
@@ -53,6 +62,7 @@ final class AgentReportsTest extends ApiTestCase
             ['packages' => [$this->package('ok'), ['name' => 'x', 'security' => 'yes']]],
             ['packages' => [], 'index_at' => 'yesterday-ish?'],
             ['packages' => [], 'last_upgrade_at' => gmdate('c', time() + 86_400)],
+            ['packages' => [], 'last_run_at' => 'not a time'],
             ['packages' => [], 'reboot_required' => 'no'],
         ] as $bad) {
             $this->assertSame(422, $this->report($device, 'updates', $bad), json_encode($bad));

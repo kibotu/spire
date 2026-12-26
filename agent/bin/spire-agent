@@ -195,6 +195,18 @@ gap() {
 
 # ---- updates ------------------------------------------------------------------------------
 
+# When the daily update job last finished cleanly. The unit's own state is gone
+# after a successful run - systemd forgets it - but the journal keeps a
+# "Finished" line for every completion, and none for a failure. So this answers
+# the last time the job really worked, or nothing if it never did.
+last_run() {
+  local ts
+  ts=$(journalctl -u apt-daily-upgrade.service -o json --no-pager 2>/dev/null |
+    jq -r 'select(.MESSAGE | startswith("Finished ")) | .__REALTIME_TIMESTAMP' 2>/dev/null |
+    tail -n 1)
+  [ -n "$ts" ] && iso "$((ts / 1000000))"
+}
+
 # "Nothing to update" is only true for fresh package lists. apt calls a refresh
 # that reached no mirror a success unless told otherwise, so the agent refreshes
 # them itself and records when that last really worked.
@@ -207,9 +219,10 @@ refresh_index() {
 }
 
 apt_updates() {
-  local index_at upgrade_at full_at stamp file
+  local index_at upgrade_at full_at stamp file run_at
   refresh_index
   index_at=$(stat -c %Y "$STATE_DIR/index" 2>/dev/null)
+  run_at=$(last_run)
   # Simulated: installs nothing. This is everything that could be installed today.
   LC_ALL=C apt-get -s -q -o Debug::NoLocking=true full-upgrade > "$WORK/apt" 2>"$WORK/apt-error" || {
     log "updates: apt-get failed: $(head -c 200 "$WORK/apt-error")"; return 1
@@ -234,11 +247,12 @@ apt_updates() {
   # Inst openssl [3.0.1] (3.0.2 Debian-Security:13/stable-security [arm64])
   # sed, not grep: grep fails when nothing is pending, which is the good case.
   sed -n '/^Inst /p' "$WORK/apt" | jq -R -n \
-    --arg index "$(iso "$index_at")" --arg upgrade "$(iso "${upgrade_at:-}")" --arg full "$(iso "${full_at:-}")" \
+    --arg index "$(iso "$index_at")" --arg upgrade "$(iso "${upgrade_at:-}")" --arg full "$(iso "${full_at:-}")" --arg run "$run_at" \
     '{ manager: "apt",
        index_at: ($index | select(. != "") // null),
        last_upgrade_at: ($upgrade | select(. != "") // null),
        last_full_upgrade_at: ($full | select(. != "") // null),
+       last_run_at: ($run | select(. != "") // null),
        packages: [inputs
          | capture("^Inst (?<name>\\S+)(?: \\[(?<installed>[^\\]]+)\\])? \\((?<available>\\S+)(?<origin>[^\\[)]*)")
          | { name, installed: ((.installed // "")[0:40]), available: .available[0:40],

@@ -130,7 +130,7 @@ final class Overview
                 d.first_seen_at, d.last_seen_at, d.booted_at,
                 (d.last_seen_at > DATE_SUB(NOW(), INTERVAL ' . Alerts::STALE_AFTER . ' SECOND)) AS online,
                 TIMESTAMPDIFF(SECOND, d.booted_at, NOW()) AS uptime,
-                u.manager, u.index_at, u.last_upgrade_at, u.last_full_upgrade_at, u.reboot_required, u.observed_at AS updates_at,
+                u.manager, u.index_at, u.last_upgrade_at, u.last_full_upgrade_at, u.last_run_at, u.reboot_required, u.observed_at AS updates_at,
                 TIMESTAMPDIFF(SECOND, u.observed_at, NOW()) AS updates_age, TIMESTAMPDIFF(SECOND, u.index_at, NOW()) AS index_age,
                 (SELECT COUNT(*) FROM {p}pending_updates p WHERE p.device_id = d.id) AS pending_count,
                 (SELECT COUNT(*) FROM {p}pending_updates p WHERE p.device_id = d.id AND p.security = 1) AS pending_security,

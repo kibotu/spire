@@ -87,7 +87,7 @@ foreach ($fleet as $name => $f) {
         ['name' => 'tzdata', 'installed' => '2026a-1', 'available' => '2026c-1', 'security' => false],
     ];
     $upgraded = $now - ($name === 'Atlas' ? 6 : 1) * DAY - 5 * HOUR;
-    $report('updates', $device, ['manager' => 'apt', 'index_at' => $iso($now - 2 * HOUR), 'last_upgrade_at' => $iso($upgraded), 'last_full_upgrade_at' => $iso($now - min($f['up'], 19) * DAY), 'reboot_required' => false, 'packages' => $pending], $now - 600);
+    $report('updates', $device, ['manager' => 'apt', 'index_at' => $iso($now - 2 * HOUR), 'last_upgrade_at' => $iso($upgraded), 'last_full_upgrade_at' => $iso($now - min($f['up'], 19) * DAY), 'last_run_at' => $iso($now - 6 * HOUR), 'reboot_required' => false, 'packages' => $pending], $now - 600);
     $findings = $name === 'Atlas' ? [['vulnerability_id' => 'CVE-2026-90001', 'package' => 'openssl', 'installed_version' => '3.5.1-1', 'fixed_version' => '3.5.4-1', 'severity' => 'HIGH', 'cvss' => 8.1]] : [];
     foreach ($packages as $i => $package) {
         for ($n = mt_rand(1, 5); $n > 0; $n--) {

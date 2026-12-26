@@ -57,7 +57,7 @@ Every report is a `POST` with these three fields and its own:
 | `/heartbeat` | optional: `host` with system details, `services` with checks like below |
 | `/service-checks` | `checks`: `service`, `status` (`ok`, `error`), optional `latency_ms`, `error_category` |
 | `/metrics` | `metrics`: `name`, `value`. Alerts read `cpu.util_percent`, `disk.free_percent` and `hw.temp_celsius` |
-| `/updates` | `manager`, `index_at`, `last_upgrade_at`, `last_full_upgrade_at`, `reboot_required`, `packages`: `name`, `installed`, `available`, `security` |
+| `/updates` | `manager`, `index_at`, `last_upgrade_at`, `last_full_upgrade_at`, `last_run_at`, `reboot_required`, `packages`: `name`, `installed`, `available`, `security` |
 | `/listeners` | `listeners`: `proto`, `port`, `process` |
 | `/events` | `events`: `event_id`, `event_type`, `severity`, `source`, `payload`, own `observed_at` |
 | `/inventory` | `packages`, `containers`, `runtimes` |

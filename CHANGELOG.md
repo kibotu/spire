@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-26
+
+### Added
+
+- The Updates and device pages show **when the daily update job last succeeded**
+  ("Update job"). The agent reads it from the journal's last `Finished` line for
+  `apt-daily-upgrade.service`, reported as `last_run_at`. A job that only fails
+  leaves the old answer, so a stale one means the daily updates stopped working -
+  not that nothing was installed.
+
 ## [2.1.0] - 2026-12-25
 
 ### Added
