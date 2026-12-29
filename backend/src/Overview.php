@@ -238,6 +238,8 @@ final class Overview
             (int)$d['updates_age'] > self::UPDATES_STALE => $answer('unknown', 'Not checked lately', 'The last update report is over a day old'),
             $d['index_at'] === null || (int)$d['index_age'] > self::INDEX_STALE => $answer('unknown', 'Package lists are outdated', 'The device cannot reach its package sources'),
             (int)$d['reboot_required'] === 1 => $answer('todo', 'Reboot to finish updating', 'Everything is installed'),
+            ($d['last_scan_status'] ?? null) === 'partial'
+                => $answer('unknown', 'The last vulnerability scan is partial', 'A partial scan cannot say the device is patched'),
             ($d['last_scan_status'] ?? null) !== null && $d['last_scan_status'] !== 'ok'
                 => $answer('unknown', 'The last vulnerability scan failed', 'A failed scan cannot say the device is patched'),
             ($d['last_scan_status'] ?? null) === 'ok' && (int)$d['last_scan_age'] > self::SCAN_STALE

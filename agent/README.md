@@ -85,6 +85,7 @@ bash tests/events.sh      # log lines in, events out
 bash tests/delivery.sh    # outages, rejected batches, a full queue
 bash tests/updates.sh     # the last successful update, from the journal
 bash tests/schedules.sh   # what the schedule report means, from made-up files
+bash tests/scan.sh        # a scan too big for the server arrives clipped, fixable first
 ```
 
 `tests/lab` is a Debian container with a real sshd, sudo and journal. Use it to check what these

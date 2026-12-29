@@ -111,6 +111,9 @@ final class OverviewTest extends ApiTestCase
         $this->assertSame('ok', $this->fleet()['verdicts']['patched']['state'], 'a good scan leaves a patched device patched');
         $this->report($device, 'trivy', ['scan_id' => 's2', 'status' => 'error', 'findings' => []]);
         $this->assertSame(['unknown', 'ok', 'ok'], $this->states(), 'a failed scan cannot prove the device is patched');
+        $this->report($device, 'trivy', ['scan_id' => 's3', 'status' => 'partial', 'findings' => []]);
+        $patched = $this->fleet()['verdicts']['patched'];
+        $this->assertSame(['unknown', 'The last vulnerability scan is partial'], [$patched['state'], $patched['text']], 'a clipped scan is named for what it is');
         $this->db->run("UPDATE {p}trivy_scans SET status = 'ok', started_at = DATE_SUB(NOW(), INTERVAL 3 DAY), finished_at = DATE_SUB(NOW(), INTERVAL 3 DAY)");
         $this->assertSame(['unknown', 'ok', 'ok'], $this->states(), 'an old scan proves nothing either');
     }

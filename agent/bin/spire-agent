@@ -20,6 +20,7 @@ DEVICE_ID=''
 SERVICES='ssh'         # units that must be running
 SPOOL_MAX=200          # undelivered event batches kept through an outage
 BATCH_MAX=250          # the server's limit per request
+FINDINGS_MAX=20000     # the server's limit per scan
 # shellcheck source=/dev/null
 [ -r "$CONF_DIR/agent.conf" ] && . "$CONF_DIR/agent.conf"
 
@@ -453,21 +454,42 @@ schedules() {
 # ---- vulnerability scan --------------------------------------------------------------------
 
 scan() {
-  local out="$WORK/trivy.json" status=ok
+  local out="$WORK/trivy.json" findings="$WORK/findings" status=ok total fixable
   have trivy || { log "scan: trivy is not installed"; return 1; }
-  TRIVY_CACHE_DIR="$STATE_DIR/trivy" trivy fs --quiet --scanners vuln --format json --output "$out" / || status=error
+  # A scan of the whole filesystem can outlast Trivy's default five minutes on a
+  # slow disk; the unit gives it an hour, and this leaves room for the database.
+  TRIVY_CACHE_DIR="$STATE_DIR/trivy" trivy fs --quiet --scanners vuln --timeout 30m \
+    --format json --output "$out" / || status=error
   # An empty or broken report must never look like "everything is fixed".
   jq -e '(.Results | length) > 0' "$out" >/dev/null 2>&1 || { status=error; echo '{}' > "$out"; }
+  # Deduplicated, then ordered so a clip never drops what someone can act on:
+  # findings a fix exists for go first, most severe within each group. The
+  # server takes at most FINDINGS_MAX per scan.
+  jq -c '[.Results[]?.Vulnerabilities[]? | {
+          vulnerability_id: .VulnerabilityID, package: .PkgName[0:120], installed_version: .InstalledVersion[0:40],
+          fixed_version: ((.FixedVersion // "")[0:40]), severity: .Severity, url: .PrimaryURL }]
+        | unique_by([.vulnerability_id, .package])
+        | sort_by((if .fixed_version == "" then 1 else 0 end), {CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3}[.severity] // 4)' "$out" > "$findings"
+  total=$(jq length "$findings")
+  # The ones left out must not look resolved, so a clipped report is partial.
+  if [ "$total" -gt "$FINDINGS_MAX" ] && jq -c ".[:$FINDINGS_MAX]" "$findings" > "$WORK/clipped"; then
+    fixable=$(jq '[.[] | select(.fixed_version != "")] | length' "$findings")
+    mv "$WORK/clipped" "$findings"
+    status=partial
+    if [ "$fixable" -le "$FINDINGS_MAX" ]; then
+      log "scan: $total findings, $fixable with a fix; sent all $fixable and the most severe of the rest"
+    else
+      log "scan: $total findings, $fixable with a fix; more fixable than the server takes, sent the most severe $FINDINGS_MAX"
+    fi
+  fi
   TIMEOUT=300
   jq -c --arg id "scan-$(date +%s)" --arg status "$status" \
     --arg scanner "$(trivy --version 2>/dev/null | awk '/^Version:/{print $2; exit}')" \
     --arg db "$(TRIVY_CACHE_DIR="$STATE_DIR/trivy" trivy --version 2>/dev/null | awk '/UpdatedAt:/{print $2; exit}')" \
     '{ scan_id: $id, target: "filesystem", status: $status, scanner_version: $scanner[0:30], db_version: $db[0:30],
-       findings: [.Results[]?.Vulnerabilities[]? | {
-         vulnerability_id: .VulnerabilityID, package: .PkgName[0:120], installed_version: .InstalledVersion[0:40],
-         fixed_version: ((.FixedVersion // "")[0:40]), severity: .Severity, url: .PrimaryURL }]
-         | unique_by([.vulnerability_id, .package]) }' "$out" | send trivy || return 1
-  [ "$status" = ok ]
+       findings: . }' "$findings" | send trivy || return 1
+  # A partial report was delivered; only a failed scan fails the unit.
+  [ "$status" != error ]
 }
 
 # ---- commands ----------------------------------------------------------------------------------

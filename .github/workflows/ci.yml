@@ -29,6 +29,7 @@ jobs:
       - run: bash agent/tests/delivery.sh
       - run: bash agent/tests/updates.sh
       - run: bash agent/tests/schedules.sh
+      - run: bash agent/tests/scan.sh
       - name: One version for both halves
         run: grep -qF "VERSION = '$(cat agent/VERSION)'" backend/src/Api.php
 

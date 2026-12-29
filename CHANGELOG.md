@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A filesystem scan gets thirty minutes instead of Trivy's default five: a slow disk
+  can outlast the five.
+- A scan that finds more than the server accepts no longer loses the whole report. The
+  agent sends the findings with a fix first, most severe among them, then the most
+  severe of the rest, and marks the scan partial, so nothing left out looks resolved.
+  The overview names the scan partial instead of failed.
+
 ## [2.4.0] - 2026-12-29
 
 ### Added
