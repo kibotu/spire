@@ -9,8 +9,8 @@ Add the device on Spire's **Devices** page first. The page shows this command wi
 values, and the token it asks for:
 
 ```bash
-curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.2.0.tar.gz | tar xz -C /tmp
-sudo sh /tmp/spire-2.2.0/agent/install.sh --url https://spire.example.com --device attic-pi-1a2b
+curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.3.0.tar.gz | tar xz -C /tmp
+sudo sh /tmp/spire-2.3.0/agent/install.sh --url https://spire.example.com --device attic-pi-1a2b
 ```
 
 The download needs `curl` (`sudo apt install curl`). The agent itself needs systemd, `bash` and
@@ -33,8 +33,8 @@ The download needs `curl` (`sudo apt install curl`). The agent itself needs syst
 The same two lines with the new version, and no options. It keeps your settings and the token:
 
 ```bash
-curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.2.0.tar.gz | tar xz -C /tmp
-sudo sh /tmp/spire-2.2.0/agent/install.sh
+curl -fsSL https://github.com/kibotu/spire/archive/refs/tags/v2.3.0.tar.gz | tar xz -C /tmp
+sudo sh /tmp/spire-2.3.0/agent/install.sh
 ```
 
 ## What it sends
@@ -42,13 +42,13 @@ sudo sh /tmp/spire-2.2.0/agent/install.sh
 | When | What |
 |---|---|
 | Every minute | Heartbeat, load, memory, disk, temperature, open ports, failed services, and logins, sudo and account changes since the last time |
-| Every hour | Updates waiting to be installed (`apt`), last upgrade, when the daily upgrade job last succeeded, whether a reboot is due, Docker containers |
+| Every hour | Updates waiting to be installed (`apt`), last upgrade, when the daily upgrade job last succeeded, whether a reboot is due, Docker containers, and every job on the device's schedule |
 | Every night | A Trivy scan of the file system, if Trivy is there |
 
 See for yourself, nothing is sent:
 
 ```bash
-sudo spire-agent show heartbeat     # or metrics, listeners, updates, containers
+sudo spire-agent show heartbeat     # or metrics, listeners, updates, schedules, containers
 ```
 
 ## When something's off
@@ -71,6 +71,12 @@ Good to know:
   `--password=...` or `TOKEN=...`. Not every form can be recognized.
 - **Full upgrades by a script** that find nothing to do leave no trace in apt's log. Let the
   script run `touch /var/lib/spire-agent/full-upgrade`, and Spire knows.
+- **cron logs that a job started, not how it ended**, so a cron job's result stays unknown;
+  systemd timers and anacron say how theirs ended. The "last ran" moments come from the
+  journal, with `/var/log/syslog` beside it for machines that forget the journal on reboot.
+- **pm2 gets a hint, not a parse**: the processes of the daemon this agent runs as (root)
+  are listed; a pm2 under another user is not seen. An `at` job's script is not collected:
+  `at -c <id>` shows it, on the device.
 
 ## Test
 
@@ -78,6 +84,7 @@ Good to know:
 bash tests/events.sh      # log lines in, events out
 bash tests/delivery.sh    # outages, rejected batches, a full queue
 bash tests/updates.sh     # the last successful update, from the journal
+bash tests/schedules.sh   # what the schedule report means, from made-up files
 ```
 
 `tests/lab` is a Debian container with a real sshd, sudo and journal. Use it to check what these

@@ -20,6 +20,8 @@ final class Ingestion
     private const MAX_CONTAINERS = 200;
     private const MAX_RUNTIMES = 50;
     private const MAX_LISTENERS = 200;
+    private const MAX_SCHEDULES = 200;
+    private const SCHEDULE_KINDS = ['cron', 'anacron', 'timer', 'at', 'pm2'];
     /** Linux hands out ports from here on by itself (net.ipv4.ip_local_port_range). */
     private const EPHEMERAL_PORT = 32768;
     /** Real machines ship thousands of findings: one Pi reported 11,566 on 2026-12-22. */
@@ -336,6 +338,76 @@ final class Ingestion
             }
         });
         return new Response(200, ['status' => 'accepted', 'listeners' => count($rows)]);
+    }
+
+    /**
+     * What runs on a schedule. The report replaces the device's list, like
+     * containers and updates do: a job missing from the newest report is gone.
+     */
+    public function schedules(Request $r, array $device): Response
+    {
+        $this->rateLimit($device);
+        $body = $r->json();
+        [$deviceId, $observedAt] = $this->envelope($body, $device);
+
+        $list = $body['schedules'] ?? null;
+        if (!is_array($list) || count($list) > self::MAX_SCHEDULES) {
+            throw new HttpError(422, 'validation_failed', '"schedules" must be a list of at most ' . self::MAX_SCHEDULES . ' entries (empty when the device has none).');
+        }
+        // The portal works out "next run" in the device's own timezone. An
+        // unknown name falls back to UTC rather than refusing the whole report.
+        $timezone = is_string($body['timezone'] ?? null) ? $body['timezone'] : '';
+        $timezone = in_array($timezone, \DateTimeZone::listIdentifiers(), true) ? $timezone : 'UTC';
+
+        $rows = [];
+        foreach ($list as $entry) {
+            if (!is_array($entry)) {
+                throw new HttpError(422, 'validation_failed', 'Every schedule must be an object.');
+            }
+            $key = $entry['key'] ?? null;
+            if (!is_string($key) || !preg_match('#^[A-Za-z0-9._:@/-]{1,160}$#', $key)) {
+                throw new HttpError(422, 'validation_failed', '"key" must be 1-160 characters of [A-Za-z0-9._:@/-].');
+            }
+            $kind = $entry['kind'] ?? null;
+            if (!in_array($kind, self::SCHEDULE_KINDS, true)) {
+                throw new HttpError(422, 'validation_failed', '"kind" must be cron, anacron, timer, at or pm2.');
+            }
+            $result = $entry['last_result'] ?? null;
+            if ($result !== null && !in_array($result, ['ok', 'error'], true)) {
+                throw new HttpError(422, 'validation_failed', '"last_result" must be ok, error or null.');
+            }
+            // A key reported twice in one list collapses to its last entry.
+            $rows[$key] = [
+                $kind,
+                $this->string($entry['source'] ?? null, 160, 'schedules.source'),
+                $this->string($entry['schedule'] ?? null, 80, 'schedules.schedule'),
+                $this->string($entry['command'] ?? null, 500, 'schedules.command'),
+                $this->string($entry['run_as'] ?? null, 60, 'schedules.run_as'),
+                $this->timeAhead($entry['next_run_at'] ?? null, 'schedules.next_run_at'),
+                $this->time($entry['last_run_at'] ?? null, 'schedules.last_run_at'),
+                $result,
+            ];
+        }
+
+        $this->db->transaction(function () use ($deviceId, $observedAt, $timezone, $rows): void {
+            $current = $this->db->one('SELECT observed_at FROM {p}schedules WHERE device_id = ? ORDER BY observed_at DESC LIMIT 1 FOR UPDATE', [$deviceId]);
+            if ($current !== null && (string)$current['observed_at'] > $observedAt) {
+                return; // a late delivery must not bring back jobs that are already gone
+            }
+            $this->db->run('UPDATE {p}devices SET timezone = ? WHERE id = ?', [$timezone, $deviceId]);
+            foreach ($rows as $key => $row) {
+                $this->db->run(
+                    'INSERT INTO {p}schedules (device_id, schedule_key, kind, source, schedule, command, run_as, next_run_at, last_run_at, last_result, first_seen_at, observed_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE kind = VALUES(kind), source = VALUES(source), schedule = VALUES(schedule), command = VALUES(command),
+                         run_as = VALUES(run_as), next_run_at = VALUES(next_run_at), last_run_at = VALUES(last_run_at), last_result = VALUES(last_result), observed_at = VALUES(observed_at)',
+                    [$deviceId, $key, ...$row, $observedAt, $observedAt],
+                );
+            }
+            // The list is complete: rows this report did not carry are gone.
+            $this->db->run('DELETE FROM {p}schedules WHERE device_id = ? AND observed_at < ?', [$deviceId, $observedAt]);
+        });
+        return new Response(200, ['status' => 'accepted', 'schedules' => count($rows)]);
     }
 
     public function serviceChecks(Request $r, array $device): Response
@@ -680,6 +752,22 @@ final class Ingestion
         $ts = is_string($v) && $v !== '' ? strtotime($v) : false;
         if ($ts === false || $ts > time() + self::MAX_FUTURE_SKEW) {
             throw new HttpError(422, 'invalid_timestamp', "\"$field\" must be a past ISO 8601 timestamp or null.");
+        }
+        return gmdate('Y-m-d H:i:s', $ts);
+    }
+
+    /**
+     * An optional moment ahead: when a job will next run. Past moments are
+     * allowed (a report that arrived late), but never more than a year ahead.
+     */
+    private function timeAhead(mixed $v, string $field): ?string
+    {
+        if ($v === null) {
+            return null;
+        }
+        $ts = is_string($v) && $v !== '' ? strtotime($v) : false;
+        if ($ts === false || $ts > time() + 400 * 86_400) {
+            throw new HttpError(422, 'invalid_timestamp', "\"$field\" must be an ISO 8601 timestamp at most a year ahead, or null.");
         }
         return gmdate('Y-m-d H:i:s', $ts);
     }

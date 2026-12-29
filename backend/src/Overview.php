@@ -71,6 +71,7 @@ final class Overview
                 [$id],
             ),
             'containers' => $this->db->all('SELECT name, image, tag, state, health, restart_count FROM {p}container_inventory WHERE device_id = ? ORDER BY name', [$id]),
+            'schedules' => (new Schedules($this->db))->all($device['device_key']),
             'metrics' => $this->metricHistory($id),
             'alerts' => $this->alerts(50, $id),
             'last_scan' => $this->db->one('SELECT status, scanner_version, db_version, started_at, finished_at FROM {p}trivy_scans WHERE device_id = ? ORDER BY id DESC LIMIT 1', [$id]),

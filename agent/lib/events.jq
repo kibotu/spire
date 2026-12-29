@@ -15,20 +15,13 @@
 # A line that claims to be sshd or sudo but is not becomes a log.spoofed event.
 #
 # The patterns come from a real Debian machine: see tests/lab.
+# `redact` lives in lib/redact.jq; bin/spire-agent and the tests prepend it.
 
 def msg: .MESSAGE | if type == "string" then . else "" end;
 def exe: ._EXE // "";
 def ident: .SYSLOG_IDENTIFIER // "";
 def by_root: ._UID == "0";
 def time_us: (.__REALTIME_TIMESTAMP | tonumber?) // 0;
-
-# Commands and messages leave the device, so obvious secrets must not.
-def redact:
-    gsub("(?<k>--?(password|passwd|pass|token|secret|api[-_]?key|access[-_]?key)[= ]+)(?<v>'[^']*'|\"[^\"]*\"|\\S+)"; "\(.k)***"; "i")
-  | gsub("(?<k>\\b[a-z0-9_]*(password|passwd|token|secret|api_?key)[a-z0-9_]*=)(?<v>'[^']*'|\"[^\"]*\"|\\S+)"; "\(.k)***"; "i")
-  | gsub("(?<k>\\b(mysql|mariadb|mysqldump|mariadb-dump)\\b.*? -p)(?<v>\\S+)"; "\(.k)***")
-  | gsub("(?<k>://[^/\\s:@]+:)(?<v>[^@\\s]+)@"; "\(.k)***@")
-  | gsub("(?<k>(authorization: *)?(bearer|basic) +)(?<v>[A-Za-z0-9._~+/=-]{8,})"; "\(.k)***"; "i");
 
 # boot + journal position + a hint of the text: the same line always gets the
 # same id, so a batch that is sent twice is stored once.

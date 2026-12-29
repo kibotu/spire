@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/conf" "$T/state" "$T/lib"
-cp lib/events.jq VERSION "$T/lib/"
+cp lib/redact.jq lib/events.jq VERSION "$T/lib/"
 printf "SPIRE_URL='https://spire.test'\nDEVICE_ID='box'\n" > "$T/conf/agent.conf"
 echo sp_secret_token > "$T/conf/token"
 

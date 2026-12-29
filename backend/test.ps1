@@ -53,7 +53,7 @@ check (code -b $jar "$base/") 200 'portal after dev sign-in'
 $dash = (curl.exe -s -b $jar "$base/") -join "`n"
 if ($dash -match 'Spire v\d+\.\d+\.\d+') { ok 'the footer carries the version' } else { bad 'the footer does not carry the version' }
 if ($dash -match 'app\.js') { ok 'signed-in pages load the portal JS' } else { bad 'signed-in pages do not load portal JS' }
-foreach ($page in 'activity', 'updates', 'devices') { check (code -b $jar "$base/$page.php") 200 "the $page page answers" }
+foreach ($page in 'activity', 'updates', 'schedules', 'devices') { check (code -b $jar "$base/$page.php") 200 "the $page page answers" }
 check (code -b $jar "$base/assets/d3.min.js") 200 'the vendored d3 is served'
 $d3 = (curl.exe -s "$base/assets/d3.min.js") -join "`n"
 if ($d3 -match 'v7\.9\.2') { ok 'the vendored d3 carries its pinned version' } else { bad 'the vendored d3 is missing or unpinned' }

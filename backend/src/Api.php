@@ -10,7 +10,7 @@ namespace Spire;
  */
 final class Api
 {
-    public const VERSION = '2.2.0';
+    public const VERSION = '2.3.0';
     public const BASE = '/api/v1';
 
     public readonly Router $router;
@@ -149,6 +149,7 @@ final class Api
         $r->add('POST', '/inventory', fn(Request $q) => $this->ingestion->inventory($q, $device($q)));
         $r->add('POST', '/updates', fn(Request $q) => $this->ingestion->updates($q, $device($q)));
         $r->add('POST', '/listeners', fn(Request $q) => $this->ingestion->listeners($q, $device($q)));
+        $r->add('POST', '/schedules', fn(Request $q) => $this->ingestion->schedules($q, $device($q)));
         $r->add('POST', '/service-checks', fn(Request $q) => $this->ingestion->serviceChecks($q, $device($q)));
         $r->add('POST', '/events', fn(Request $q) => $this->ingestion->events($q, $device($q)));
         $r->add('POST', '/trivy', fn(Request $q) => $this->ingestion->trivy($q, $device($q)));

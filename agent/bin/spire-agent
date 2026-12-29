@@ -2,10 +2,10 @@
 # spire-agent - tells Spire how this machine is doing. Outbound HTTPS only.
 #
 #   spire-agent report    heartbeat, metrics, listening ports, access events (every minute)
-#   spire-agent updates   pending updates, last upgrade, reboot needed, containers (hourly)
+#   spire-agent updates   pending updates, last upgrade, reboot needed, containers, schedules (hourly)
 #   spire-agent scan      Trivy vulnerability scan (daily)
 #   spire-agent status    is this agent healthy? for humans
-#   spire-agent show WHAT print a report instead of sending it (heartbeat, metrics, listeners, updates)
+#   spire-agent show WHAT print a report instead of sending it (heartbeat, metrics, listeners, updates, schedules, containers)
 #
 # Settings: /etc/spire-agent/agent.conf, token: /etc/spire-agent/token (0600).
 set -uo pipefail
@@ -136,16 +136,23 @@ listeners() {
 
 # ---- access events ----------------------------------------------------------------------
 
+# The jq programs are composed: redact.jq holds the definitions every report
+# shares. Prints the combined program's path, or nothing when it is missing.
+jqf() {
+  cat "$LIB_DIR/redact.jq" "$LIB_DIR/$1" > "$WORK/prog-$2.jq" 2>/dev/null && printf '%s' "$WORK/prog-$2.jq"
+}
+
 collect_events() {
-  local cursor="$STATE_DIR/journal.cursor" users boot total start
+  local cursor="$STATE_DIR/journal.cursor" users boot total start prog
   mkdir -p "$STATE_DIR/spool"
   users=$(getent passwd | jq -R -n '[inputs | split(":") | {(.[2]): .[0]}] | reverse | add // {}')
   boot=$(cat /proc/sys/kernel/random/boot_id)
+  prog=$(jqf events.jq events) || { log "events: $LIB_DIR is missing its jq libraries"; return 1; }
   # journalctl moves the cursor as soon as it has read. Work on a copy, and keep
   # it only when the events are safely in the spool.
   cp "$cursor" "$WORK/cursor" 2>/dev/null
   journalctl -b --cursor-file "$WORK/cursor" -o json --no-pager > "$WORK/journal" &&
-    jq -s -c -f "$LIB_DIR/events.jq" --arg boot "$boot" --argjson users "$users" "$WORK/journal" > "$WORK/events" || {
+    jq -s -c -f "$prog" --arg boot "$boot" --argjson users "$users" "$WORK/journal" > "$WORK/events" || {
     log "events: could not read the journal; trying again next time"; return 1
   }
   total=$(wc -l < "$WORK/events")
@@ -287,6 +294,162 @@ containers() {
       restart_count: .RestartCount }]}'
 }
 
+# ---- schedules --------------------------------------------------------------------------
+
+# What runs on a schedule here: cron files and the run-parts directories,
+# anacron, systemd timers, at jobs, and a hint about pm2, which keeps its own
+# processes alive outside all of them. When something last ran comes from the
+# journal, with /var/log/syslog beside it: a Pi whose journal is forgotten on
+# reboot still has the syslog file. The formats were checked against a real
+# Debian 13 with cron, anacron, at and systemd 257 - see lib/schedules.jq.
+
+# Evidence older than this says nothing about a job that runs monthly.
+SCHEDULE_WINDOW_DAYS=35
+
+# epoch STRING: the moment STRING names, or nothing for "-" and "n/a", which
+# systemd prints when a unit has no next or last trigger.
+epoch() {
+  case "${1:-}" in ''|'-'|'n/a') return 0 ;; esac
+  date -d "$1" +%s 2>/dev/null
+}
+
+# `systemctl show` prints one block per unit: key=value lines, blocks separated
+# by blank lines, and the properties in no particular order - Id can come last.
+# This awk turns a block into one TSV line, whatever the order.
+show_to_tsv() { # $1: the property names to collect, e.g. 'Triggers NextElapseUSecRealtime LastTriggerUSec'
+  awk -v cols="$1" '
+    BEGIN { RS = ""; n = split(cols, names, " ") }
+    {
+      id = ""
+      for (i = 1; i <= n; i++) v[i] = ""
+      m = split($0, lines, "\n")
+      for (j = 1; j <= m; j++) {
+        eq = index(lines[j], "="); if (!eq) continue
+        p = substr(lines[j], 1, eq - 1); val = substr(lines[j], eq + 1)
+        if (p == "Id") id = val
+        else for (i = 1; i <= n; i++) if (names[i] == p) v[i] = val
+      }
+      if (id != "") { printf "%s", id; for (i = 1; i <= n; i++) printf "\t%s", v[i]; print "" }
+    }'
+}
+
+schedules() {
+  local f d since tz timers shows_out svc_list procs prog
+  prog=$(jqf schedules.jq schedules) || { log "schedules: $LIB_DIR is missing its jq libraries"; return 1; }
+  since=$(date -u -d "@$(( $(date +%s) - SCHEDULE_WINDOW_DAYS * 86400 ))" +%FT%TZ)
+  # The portal computes "next run" in the device's own timezone.
+  tz=$(head -n1 /etc/timezone 2>/dev/null | tr -d '[:space:]')
+  [ -n "$tz" ] || tz=$(readlink -f /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||')
+  [ -n "$tz" ] || tz=UTC
+
+  {
+    # --- cron files. The system ones name the user in every line; the files in
+    # /var/spool/cron/crontabs belong to one user each.
+    [ ! -r /etc/crontab ] ||
+      jq -c -R -s --arg p /etc/crontab '{cron: $p, system: true, lines: split("\n")}' < /etc/crontab
+    for f in /etc/cron.d/*; do
+      # cron itself skips names with a dot or a tilde in them, so we do too.
+      [ -f "$f" ] || continue
+      case "${f##*/}" in *[.~]*) continue ;; esac
+      jq -c -R -s --arg p "$f" '{cron: $p, system: true, lines: split("\n")}' < "$f"
+    done
+    for f in /var/spool/cron/crontabs/*; do
+      [ -f "$f" ] || continue
+      jq -c -R -s --arg p "$f" --arg u "${f##*/}" '{cron: $p, system: false, user: $u, lines: split("\n")}' < "$f"
+    done
+
+    # --- the run-parts directories: one entry per script, named by its directory
+    for d in hourly daily weekly monthly; do
+      d="/etc/cron.$d"
+      [ -d "$d" ] || continue
+      # run-parts only runs names of letters, digits, underscores and hyphens,
+      # so neither does this: .placeholder and friends are not jobs.
+      find "$d" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null |
+        awk '/^[A-Za-z0-9_-]+$/' |
+        jq -R -s --arg p "$d" '{cron_dir: $p, files: (split("\n") | map(select(. != "")))}'
+    done
+
+    # --- anacron's own job list
+    [ ! -r /etc/anacrontab ] ||
+      jq -c -R -s --arg p /etc/anacrontab '{anacron: $p, lines: split("\n")}' < /etc/anacrontab
+
+    # --- when cron and anacron really ran things
+    journalctl -t CRON -t cron -t anacron --since "$since" --no-pager -o json 2>/dev/null |
+      jq -c -s '{journal: .}'
+    # The same lines from the syslog file. Its stamps have no year: one that
+    # lands in the future was last year's.
+    find /var/log -maxdepth 1 -name 'syslog*' -mtime "-$((SCHEDULE_WINDOW_DAYS + 5))" 2>/dev/null |
+      sort | while read -r f; do
+        case "$f" in *.gz) zcat -- "$f" ;; *) cat -- "$f" ;; esac 2>/dev/null
+      done |
+      awk '/ (CRON|cron|anacron)\[[0-9]+\]: / {
+             ident = $5; sub(/\[.*$/, "", ident)
+             print $1 "\t" $2 "\t" $3 "\t" ident "\t" substr($0, index($0, $5) + length($5) + 2)
+           }' |
+      while read -r mon day time ident msg; do
+        ts=$(date -d "$mon $day $time" +%s 2>/dev/null)
+        if [ -n "$ts" ] && [ "$ts" -gt "$(date +%s)" ]; then
+          ts=$(date -d "$mon $day $time $(( $(date +%Y) - 1 ))" +%s 2>/dev/null)
+        fi
+        [ -n "$ts" ] || continue
+        printf '%s\t%s\t%s\n' "$ts" "$ident" "$msg"
+      done |
+      jq -R -s '{syslog: (split("\n") | map(select(. != "")))}'
+
+    # --- systemd timers that are enabled to run, and what they trigger
+    timers=$(LC_ALL=C systemctl list-unit-files --type=timer --no-legend --plain 2>/dev/null |
+             awk '$2 == "enabled" || $2 == "enabled-runtime" {print $1}')
+    if [ -n "$timers" ]; then
+      local -a timer_args=() svc_args=() unit_args=()
+      while read -r t; do timer_args+=("$t"); done <<< "$timers"
+      shows_out=$(LC_ALL=C systemctl show "${timer_args[@]}" \
+        --property=Id --property=Triggers --property=NextElapseUSecRealtime --property=LastTriggerUSec 2>/dev/null)
+      printf '%s\n' "$shows_out" | show_to_tsv 'Triggers NextElapseUSecRealtime LastTriggerUSec' |
+        while IFS=$'\t' read -r unit trig nxt lst; do
+          printf '%s\t%s\t%s\t%s\n' "$unit" "$trig" "$(epoch "$nxt")" "$(epoch "$lst")"
+        done |
+        jq -R -s '{timers: (split("\n") | map(select(. != "")))}'
+      # The triggered units: a failed one is a failed run, even where the
+      # journal has already forgotten it, and the journal says whether its
+      # last run finished ("Finished <unit>.") or failed.
+      svc_list=$(printf '%s\n' "$shows_out" | show_to_tsv 'Triggers' | cut -f2 | tr ' ' '\n' | awk 'NF' | sort -u)
+      if [ -n "$svc_list" ]; then
+        while read -r u; do svc_args+=("$u"); unit_args+=(-u "$u"); done <<< "$svc_list"
+        LC_ALL=C systemctl show "${svc_args[@]}" --property=Id --property=ActiveState 2>/dev/null |
+          show_to_tsv 'ActiveState' |
+          jq -R -s '{shows: (split("\n") | map(select(. != "")))}'
+        journalctl "${unit_args[@]}" --since "$since" --no-pager -o json 2>/dev/null |
+          jq -c -s '{unit_journal: .}'
+      fi
+    fi
+
+    # --- at: one-shot jobs and the moment they will run. What the job itself
+    # contains is not collected; `at -c <id>` shows it, on the device.
+    if have atq; then
+      atq 2>/dev/null | awk -F'\t' 'NF >= 2 {
+             n = split($2, w, /[ \t]+/)
+             if (n < 3) next
+             when = ""
+             for (i = 1; i <= n - 2; i++) when = when (i > 1 ? " " : "") w[i]
+             printf "%s\t%s\t%s\n", $1, when, w[n]
+           }' |
+        while IFS=$'\t' read -r id when user; do
+          printf '%s\t%s\t%s\n' "$id" "$(epoch "$when")" "$user"
+        done |
+        jq -R -s '{atq: (split("\n") | map(select(. != "")))}'
+    fi
+
+    # --- pm2: a hint, not a parse. It keeps processes alive on its own; which
+    # ones, and with what command. Its internal cron is not parsed, and only
+    # the daemon of the user we run as (root) is visible.
+    if have pm2; then
+      procs=$(pm2 jlist 2>/dev/null |
+        jq -c 'if type == "array" then [.[] | {name: (.name // ""), script: (.pm2_env.script // ""), args: (.pm2_env.args // null)}] else [] end' 2>/dev/null || true)
+      jq -n -c --argjson procs "${procs:-[]}" '{pm2: $procs}'
+    fi
+  } | jq -s -c -f "$prog" --arg tz "$tz"
+}
+
 # ---- vulnerability scan --------------------------------------------------------------------
 
 scan() {
@@ -345,13 +508,14 @@ case "${1:-}" in
   updates)
     ready; failed=0
     updates | send updates || failed=1
+    schedules | send schedules || failed=1
     if have docker; then containers | send inventory || failed=1; fi
     exit "$failed" ;;
   scan) ready; scan ;;
   status) ready; status ;;
   show)
     case "${2:-}" in
-      heartbeat|metrics|listeners|updates|containers) "$2" | jq . ;;
+      heartbeat|metrics|listeners|updates|schedules|containers) "$2" | jq . ;;
       *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 64 ;;
     esac ;;
   version|--version) echo "$VERSION" ;;

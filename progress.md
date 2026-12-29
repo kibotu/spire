@@ -50,6 +50,73 @@ History before this overhaul lives in git and [CHANGELOG.md](CHANGELOG.md).
   - check: the `pis` commands on a clean copy against a stand-in Pi, including the failures from the rollout;
     the agent download on a bare Debian without git; the full suite here. Not run: a real deploy, a real Pi.
 
+## Schedules feature (2.3.0)
+
+Goal: a **Schedules** tab and a device-page section that answer, per machine: what runs on a
+schedule, did it run, when exactly, how long ago, and when is it due again. Every stock
+scheduling mechanism is collected: cron files (`/etc/crontab`, `/etc/cron.d`, user crontabs),
+the `cron.{hourly,daily,weekly,monthly}` directories, anacron, systemd timers, `at` jobs and a
+pm2 hint. The agent sends it hourly with the existing updates run — no new timer, no new
+install step beyond two new library files.
+
+Decisions:
+
+- **cron cannot say whether a job succeeded.** It logs the start, never the result. Timers can
+  (the triggered unit's own state). So cron and anacron entries show *when* they last ran and
+  the result stays unknown — never "ok". A timer's result is the triggered unit's exit state.
+- **Next run is computed on the server** from the schedule spec, in the device's own timezone
+  (`devices.timezone`, taken from `/etc/timezone`). Timers and `at` carry the exact moments the
+  machine itself reports. "Unknown" is never shown as a time.
+- **The agent never sends what it cannot prove.** It sends only whole reports; a partially
+  failed collection skips the send, so a bad read never wipes the table.
+- pm2 gets a hint (which processes it keeps alive), not a parse of its internal cron.
+
+Steps:
+
+- [x] **A. Agent: the schedules collector**. `lib/schedules.jq` plus the shared `lib/redact.jq`
+      (moved out of `events.jq` so both reports redact the same way). Collects all the sources
+      above, matches last-run evidence from the journal (CRON, anacron) with `/var/log/syslog`
+      beside it, redacts commands. Hourly, inside the existing `updates` run; `show schedules`
+      for debugging.
+  - check: `tests/schedules.sh` fixture test green, `events.sh`, `delivery.sh`, `updates.sh`
+    still green, shellcheck clean. **Done 2026-12-29**: all four test scripts green in a
+    Debian 13 container, shellcheck clean. The formats were checked against a real machine
+    first (cron, anacron, at, systemd 257): anacron logs backticks and `terminated (exit
+    status: N)`, `systemctl show` prints properties in no particular order, cron skips
+    dotted names in `cron.d`, and a successful oneshot loses its `ExecMainStartTimestamp` -
+    so timer results come from the journal's `Finished`/`Failed` lines, the way the update
+    report already reads them.
+- [x] **B. Backend: schema, ingestion, read model**. Migration 013: `{p}schedules` (one row per
+      job per device, replace semantics like containers) and `devices.timezone`.
+      `POST /schedules` validates strictly. `Schedules` class: the read queries and the cron
+      expression to next-run computation, in the device's timezone.
+  - check: PHPUnit for validation, replacement, late deliveries, the parser, and the device read.
+    **Done 2026-12-29**: 11 new tests (parser at fixed moments incl. DST, replace, late
+    delivery, refusals, worst-first order), full suite 162 tests green. One rule needed its
+    own validator: `next_run_at` is allowed ahead (a year at most), `last_run_at` never.
+- [x] **C. UI: the Schedules tab and the device section**. Worst first: failed last, then never
+      ran, then the oldest run. Filter box, exact time in the tooltip, human "ago" and "in".
+  - check: the smoke test covers the new page; checked at phone and desktop width, both themes.
+    **Done 2026-12-29**: tab + device section share one renderer; columns ordered so a phone's
+    first screenful answers "did it run" (Result before the times); screenshots read at
+    1440/390 px in light and dark, no overflow, no console errors.
+- [x] **D. Docs, version, demo**. READMEs, CHANGELOG, `seed-demo.php`, `snapshot-demo.sh`,
+      version 2.3.0 in `agent/VERSION` and `src/Api.php`.
+  - check: the full suite green, the demo renders with schedules.
+    **Done 2026-12-29**: both READMEs, CHANGELOG under Unreleased, the main README's everyday
+    table, demo data for all four devices, demo snapshots and the smoke test cover the tab.
+    `./test.ps1`: 162 tests and the whole smoke green.
+- [x] **E. Ansible (e:/pis)**: bump the pin to 2.3.0 once the tag exists, README schedule table,
+      progress entry.
+  - check: syntax check; the pin only works after `v2.3.0` is tagged in this repo.
+    **Done 2026-12-29**: pin bumped, README line added, log entry written; `site.yml` and
+    `bootstrap.yml` syntax checks green through the `pis` toolbox. Nothing deployed, and the
+    role clones `v2.3.0`, so the tag has to exist before the next run.
+
 ## Next, by the owner
 
-1. Commit, push and deploy step 10. The new install command works with the existing `v2.0.0` tag.
+1. Commit, push and tag `v2.3.0` here, then deploy the backend.
+2. Upgrade the agents (the two lines in agent/README.md), or run `.\pis run --tags spire` in
+   e:/pis — the pin is already 2.3.0 and the role only installs when the version differs.
+3. The Schedules tab fills in as the devices report; a Pi whose journal is volatile shows its
+   runs from `/var/log/syslog` until the journal is kept persistent.

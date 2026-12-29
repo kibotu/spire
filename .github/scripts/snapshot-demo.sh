@@ -9,7 +9,7 @@ wget -q -O /dev/null --keep-session-cookies --save-cookies "$jar" "$base/dev-log
 # Exit code 8 means some link answered with an error. The check below decides whether that matters.
 wget -q -r -l 3 -p -k -E -nH --restrict-file-names=windows --load-cookies "$jar" -P "$out" \
   --reject-regex '/api/|/logout|/login|/dev-login' "$base/" || [ $? = 8 ]
-for page in index activity updates devices; do
+for page in index activity updates schedules devices; do
   [ -s "$out/$page.html" ] || [ -s "$out/$page.php.html" ] || { echo "missing: $page" >&2; exit 1; }
 done
 ls "$out"/device.php@d=* >/dev/null

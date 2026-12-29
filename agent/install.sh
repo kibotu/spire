@@ -57,7 +57,7 @@ fi
 install -d -m 0700 "$CONF" /var/lib/spire-agent
 install -d -m 0755 "$LIB"
 install -m 0755 "$SRC/bin/spire-agent" /usr/local/bin/spire-agent
-install -m 0644 "$SRC/lib/events.jq" "$SRC/VERSION" "$LIB/"
+install -m 0644 "$SRC/lib/redact.jq" "$SRC/lib/events.jq" "$SRC/lib/schedules.jq" "$SRC/VERSION" "$LIB/"
 install -m 0644 "$SRC/systemd/spire-agent@.service" "$SRC"/systemd/*.timer "$UNITS/"
 
 if [ -n "$URL$DEVICE" ]; then

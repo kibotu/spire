@@ -26,7 +26,7 @@ curl -s -o /dev/null -c "$JAR" localhost:18081/dev-login.php
 check "$(code -b "$JAR" localhost:18081/)" 200 "portal after dev sign-in"
 check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'Spire v')" 1 "the footer carries the version"
 check "$(curl -s -b "$JAR" localhost:18081/ | grep -c 'app.js')" 1 "signed-in pages load the portal JS"
-for page in activity updates devices; do check "$(code -b "$JAR" localhost:18081/$page.php)" 200 "the $page page answers"; done
+for page in activity updates schedules devices; do check "$(code -b "$JAR" localhost:18081/$page.php)" 200 "the $page page answers"; done
 check "$(code -b "$JAR" localhost:18081/assets/d3.min.js)" 200 "the vendored d3 is served"
 check "$(curl -s localhost:18081/assets/d3.min.js | grep -c 'v7.9.2')" 1 "the vendored d3 carries its pinned version"
 check "$(code -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{"name":"smoke"}' localhost:18081/api/v1/admin/devices)" 403 "session write without CSRF refused"

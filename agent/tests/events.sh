@@ -63,7 +63,8 @@ line "$SYSTEMD,\"UNIT\":\"user@1000.service\"" 'Stopped user@1000.service - User
 line "$SYSTEMD,\"UNIT\":\"spire-agent@report.service\"" 'Failed to start spire-agent@report.service - Spire agent: report.' ''
 line '"SYSLOG_IDENTIFIER":"app","_UID":"1000"' 'Failed to start the engines.' ''
 
-jq -s -c -f ../lib/events.jq --arg boot 0123456789abcdef --argjson users "$USERS" "$WORK/journal" > "$WORK/events"
+cat ../lib/redact.jq ../lib/events.jq > "$WORK/prog.jq"
+jq -s -c -f "$WORK/prog.jq" --arg boot 0123456789abcdef --argjson users "$USERS" "$WORK/journal" > "$WORK/events"
 
 jq -r '[.event_type, .severity, (.payload.user // ""),
         (.payload | .claims // .src_ip // .command // .group

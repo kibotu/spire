@@ -127,6 +127,7 @@ Most days: nothing. Spire writes when it needs you. Otherwise:
 | You want to | Do this |
 |---|---|
 | know if all is well | Open the home page. What needs you is at the top, with the command that fixes it |
+| see what runs when | Open **Schedules**: every cron, timer and anacron job, when it last ran and when it is due again |
 | confirm that something was you | Press "I know about this" on the alert |
 | check that a device can report | On the device: `sudo spire-agent status` |
 | replace a token | **Devices**, "New token". On the device, run the command it shows, plus your `--services` if you set any |

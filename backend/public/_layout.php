@@ -13,7 +13,7 @@ function e(mixed $v): string
 /** Only our own pages: an open redirect after sign-in would make this a phishing helper. */
 function safeNext(?string $next): string
 {
-    if ($next !== null && preg_match('#^/((device|activity|updates|devices)\.php(\?[A-Za-z0-9_.:=&%+-]*)?)?$#', $next)) {
+    if ($next !== null && preg_match('#^/((device|activity|updates|schedules|devices)\.php(\?[A-Za-z0-9_.:=&%+-]*)?)?$#', $next)) {
         return $next;
     }
     return '/';
@@ -52,7 +52,7 @@ function query(): array
 function page(string $title, string $body, bool $signedIn = false, bool $live = false): void
 {
     $current = basename((string)($_SERVER['SCRIPT_NAME'] ?? ''));
-    $nav = ['index.php' => ['/', 'Home', 'home'], 'activity.php' => ['/activity.php', 'Activity', 'activity'], 'updates.php' => ['/updates.php', 'Updates', 'patched'], 'devices.php' => ['/devices.php', 'Devices', 'device']];
+    $nav = ['index.php' => ['/', 'Home', 'home'], 'activity.php' => ['/activity.php', 'Activity', 'activity'], 'updates.php' => ['/updates.php', 'Updates', 'patched'], 'schedules.php' => ['/schedules.php', 'Schedules', 'clock'], 'devices.php' => ['/devices.php', 'Devices', 'device']];
     ?>
 <!doctype html>
 <html lang="en">
@@ -106,6 +106,7 @@ function icon(string $name): string
         'home' => '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
         'activity' => '<path d="M3 6h18M3 12h12M3 18h7"/>',
         'patched' => '<path d="M12 4v11m0 0l-4-4m4 4l4-4M4 20h16"/>',
+        'clock' => '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>',
         'device' => '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
         'running' => '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
         'access' => '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6z"/>',
@@ -132,6 +133,17 @@ function ago(int|string|null $at, string $never = 'never'): string
     $ts = is_int($at) ? $at : (int)strtotime($at . (preg_match('/[Z+]/', $at) ? '' : ' UTC'));
     $s = time() - $ts;
     return '<time datetime="' . gmdate('Y-m-d\TH:i:s\Z', $ts) . '">' . e($s < 60 ? 'just now' : Overview::duration($s) . ' ago') . '</time>';
+}
+
+/** A UTC database time ahead as "in 3 hours"; one already due reads as past. */
+function until(int|string|null $at, string $never = 'unknown'): string
+{
+    if ($at === null || $at === '') {
+        return e($never);
+    }
+    $ts = is_int($at) ? $at : (int)strtotime($at . (preg_match('/[Z+]/', $at) ? '' : ' UTC'));
+    $s = $ts - time();
+    return $s <= 0 ? ago($at, $never) : '<time datetime="' . gmdate('Y-m-d\TH:i:s\Z', $ts) . '">in ' . e(Overview::duration($s)) . '</time>';
 }
 
 /** The round mark for ok, todo, bad and unknown. Shape and color, so it works without color. */
@@ -234,6 +246,53 @@ function pendingTable(array $rows): string
     $out = '<div class="scroll"><table data-filterable><thead><tr><th>Package</th><th>Installed</th><th>Available</th><th>Waiting since</th></tr></thead><tbody>';
     foreach ($rows as $p) {
         $out .= '<tr><td><code>' . e($p['package_name']) . '</code>' . ((int)$p['security'] === 1 ? ' <span class="pill warn">security</span>' : '') . '</td><td>' . e($p['installed'] ?: 'new') . '</td><td>' . e($p['available']) . '</td><td>' . ago($p['first_seen_at']) . '</td></tr>';
+    }
+    return $out . '</tbody></table></div>';
+}
+
+/**
+ * Scheduled jobs, worst first (Schedules::all sorts them): a failed last run,
+ * then a job with no proof it ever ran, then the oldest run. The device page
+ * and the Schedules tab share this, so a job looks the same in both places.
+ *
+ * @param list<array<string,mixed>> $rows
+ */
+function schedulesTable(array $rows, bool $withDevice = false): string
+{
+    $out = '<div class="scroll"><table data-filterable><thead><tr>';
+    $out .= $withDevice ? '<th>Device</th>' : '';
+    // Result early: on a phone the first screenful must answer "did it run".
+    $out .= '<th>What runs</th><th>Schedule</th><th>Result</th><th>Last ran</th><th>Next run</th><th>As</th></tr></thead><tbody>';
+    foreach ($rows as $s) {
+        $command = (string)$s['command'];
+        $what = match (true) {
+            $command !== '' => '<code>' . e($command) . '</code>'
+                . ($s['source'] !== '' && $s['source'] !== $command ? ' <small class="muted">' . e((string)$s['source']) . '</small>' : ''),
+            $s['kind'] === 'pm2' => '<span class="muted">pm2 is installed, no processes</span>',
+            $s['kind'] === 'at' => '<span class="muted">on the device: <code>at -c ' . e(substr((string)$s['job'], 3)) . '</code> shows its script</span>',
+            default => '<span class="muted">—</span>',
+        };
+        $schedule = match ((string)$s['kind']) {
+            'cron' => '<code>' . e((string)$s['schedule']) . '</code>',
+            'at' => 'once',
+            default => $s['schedule'] === '' ? '' : e((string)$s['schedule']),
+        };
+        $result = match ((string)($s['last_result'] ?? '')) {
+            'ok' => mark('ok'),
+            'error' => mark('bad'),
+            default => $s['kind'] === 'pm2'
+                ? '<span class="muted">—</span>'
+                : '<span title="Nothing on the device proves how this one ended.">' . mark('unknown') . '</span>',
+        };
+        $out .= '<tr>'
+            . ($withDevice ? '<td><a href="/device.php?d=' . e(urlencode((string)$s['device_key'])) . '">' . e((string)$s['device_name']) . '</a></td>' : '')
+            . '<td>' . $what . '</td>'
+            . '<td><span class="pill">' . e((string)$s['kind']) . '</span> ' . ($schedule === '' ? '<span class="muted">—</span>' : $schedule) . '</td>'
+            . '<td>' . $result . '</td>'
+            . '<td>' . ago($s['last_run_at']) . '</td>'
+            . '<td>' . until($s['next_run_at']) . '</td>'
+            . '<td>' . ($s['run_as'] === '' ? '<span class="muted">—</span>' : e((string)$s['run_as'])) . '</td>'
+            . '</tr>';
     }
     return $out . '</tbody></table></div>';
 }

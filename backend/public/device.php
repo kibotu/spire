@@ -71,6 +71,11 @@ if ($d['cves']['waiting'] > 0) {
 }
 $body .= '</section>';
 
+// --- schedules
+$body .= '<section id="schedules"><h2>Schedules</h2>'
+    . ($d['schedules'] !== [] ? schedulesTable($d['schedules']) : '<p class="empty">No schedules reported yet.</p>')
+    . '</section>';
+
 // --- ports
 if ($d['listeners'] !== []) {
     $body .= '<section id="ports"><h2>Open ports</h2><p class="muted">What this device answers on, from the network’s point of view.</p><ul class="chips">';

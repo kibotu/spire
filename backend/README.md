@@ -13,6 +13,7 @@ Plain PHP and MySQL, no framework. What Spire is and how to run it is in the
 | `src/Alerts.php` | The rules: what's worth an alert, and what to do about it |
 | `src/Overview.php` | The three verdicts and the to-do list |
 | `src/Activity.php` | Who did what |
+| `src/Schedules.php` | What runs on a schedule, and when it is next due |
 | `migrations/` | The schema, applied once each, in order. `{p}` is the table prefix |
 | `tests/` | PHPUnit, through the real API against a real database |
 
@@ -59,6 +60,7 @@ Every report is a `POST` with these three fields and its own:
 | `/metrics` | `metrics`: `name`, `value`. Alerts read `cpu.util_percent`, `disk.free_percent` and `hw.temp_celsius` |
 | `/updates` | `manager`, `index_at`, `last_upgrade_at`, `last_full_upgrade_at`, `last_run_at`, `reboot_required`, `packages`: `name`, `installed`, `available`, `security` |
 | `/listeners` | `listeners`: `proto`, `port`, `process` |
+| `/schedules` | `schedules`: `key`, `kind` (`cron`, `anacron`, `timer`, `at`, `pm2`), `source`, `schedule`, `command`, `run_as`, optional `next_run_at`, `last_run_at`, `last_result` (`ok`, `error`); `timezone` |
 | `/events` | `events`: `event_id`, `event_type`, `severity`, `source`, `payload`, own `observed_at` |
 | `/inventory` | `packages`, `containers`, `runtimes` |
 | `/trivy` | `scan_id`, `target`, `status`, `findings` |
@@ -67,8 +69,8 @@ Good to know:
 
 - **Send it again if you're unsure.** Repeats are recognized and counted once. Old timestamps
   are fine, so a device can catch up after an outage. Timestamps in the future are refused.
-- `/updates`, `/listeners` and `/inventory` replace the previous list. An empty `packages`
-  means fully patched.
+- `/updates`, `/listeners`, `/inventory` and `/schedules` replace the previous list. An empty
+  `packages` means fully patched; an empty `schedules` means the device has nothing scheduled.
 - Only a scan with `status: ok` resolves findings. A failed scan proves nothing.
 - Limits: 120 requests a minute and 2000 an hour per device, 8 MB per request, 250 events.
 - Errors look like `{"error": {"code": "...", "message": "..."}}`.

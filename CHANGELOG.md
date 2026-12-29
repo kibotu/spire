@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-29
+
+### Added
+
+- **Schedules**: a new tab, and a section on every device page, listing what runs on a
+  schedule — cron files and directories, anacron, systemd timers, `at` jobs, and a pm2 hint —
+  with the exact command, who runs it, when it last ran and when it is next due. Failed jobs
+  come first. cron only logs that a job started, so its result stays unknown; timers and
+  anacron say how theirs ended, and the portal never invents a result. The agent reports
+  hourly with its updates run; the next run of a cron spec is computed in the device's own
+  timezone.
+
 ## [2.2.0] - 2026-12-26
 
 ### Added

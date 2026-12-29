@@ -111,6 +111,43 @@ foreach ($fleet as $name => $f) {
             $name === 'Atlas' ? [['wiki', 'example/wiki', '2.5'], ['photos', 'example/photos', '1.118'], ['notes', 'example/notes', '0.9']] : [['subtitles', 'example/subtitles', '1.4']])], $now - 900);
     }
 
+    // --- schedules: what runs here, how it is doing, and the odd kinds
+    $sched = match ($name) {
+        'Atlas' => [
+            ['key' => 'timer:apt-daily-upgrade.timer', 'kind' => 'timer', 'source' => 'apt-daily-upgrade.timer', 'schedule' => '', 'command' => 'apt-daily-upgrade.service', 'run_as' => '',
+             'next_run_at' => $iso($now + 18 * HOUR), 'last_run_at' => $iso($now - 11 * HOUR), 'last_result' => 'ok'],
+            ['key' => 'cron:/etc/cron.d/backup:1', 'kind' => 'cron', 'source' => '/etc/cron.d/backup', 'schedule' => '0 3 * * 1,4', 'command' => '/usr/local/bin/backup.sh --to /backup', 'run_as' => 'root',
+             'next_run_at' => null, 'last_run_at' => $iso($now - 2 * DAY), 'last_result' => null],
+            ['key' => 'cron-dir:/etc/cron.daily/logrotate', 'kind' => 'cron', 'source' => '/etc/cron.daily/logrotate', 'schedule' => 'daily', 'command' => '/etc/cron.daily/logrotate', 'run_as' => '',
+             'next_run_at' => null, 'last_run_at' => $iso($now - 12 * HOUR), 'last_result' => null],
+            ['key' => 'timer:fstrim.timer', 'kind' => 'timer', 'source' => 'fstrim.timer', 'schedule' => '', 'command' => 'fstrim.service', 'run_as' => '',
+             'next_run_at' => $iso($now + 3 * DAY), 'last_run_at' => $iso($now - 4 * DAY), 'last_result' => 'ok'],
+        ],
+        'Backup' => [
+            ['key' => 'cron:/etc/cron.d/restic:1', 'kind' => 'cron', 'source' => '/etc/cron.d/restic', 'schedule' => '0 2 * * *', 'command' => '/usr/local/bin/restic-backup.sh', 'run_as' => 'root',
+             'next_run_at' => null, 'last_run_at' => $iso($now - 12 * HOUR), 'last_result' => null],
+            ['key' => 'timer:restic-verify.timer', 'kind' => 'timer', 'source' => 'restic-verify.timer', 'schedule' => '', 'command' => 'restic-verify.service', 'run_as' => '',
+             'next_run_at' => $iso($now + 23 * HOUR), 'last_run_at' => $iso($now - HOUR), 'last_result' => 'error'],
+            ['key' => 'anacron:weekly-sync', 'kind' => 'anacron', 'source' => '/etc/anacrontab', 'schedule' => 'weekly +65m', 'command' => '/usr/local/bin/sync-offsite.sh', 'run_as' => 'root',
+             'next_run_at' => null, 'last_run_at' => $iso($now - 5 * DAY), 'last_result' => 'ok'],
+        ],
+        'Kitchen Pi' => [
+            ['key' => 'timer:kiosk-screen-off.timer', 'kind' => 'timer', 'source' => 'kiosk-screen-off.timer', 'schedule' => '', 'command' => 'kiosk-screen-off.service', 'run_as' => '',
+             'next_run_at' => $iso($now + 12 * HOUR), 'last_run_at' => $iso($now - 12 * HOUR), 'last_result' => 'ok'],
+            ['key' => 'cron:/etc/cron.d/kiosk:2', 'kind' => 'cron', 'source' => '/etc/cron.d/kiosk', 'schedule' => '@reboot', 'command' => '/usr/local/bin/start-kiosk.sh', 'run_as' => 'pi',
+             'next_run_at' => null, 'last_run_at' => null, 'last_result' => null],
+            ['key' => 'pm2:kiosk', 'kind' => 'pm2', 'source' => 'pm2', 'schedule' => '', 'command' => '/usr/bin/chromium-browser --kiosk http://recipes.demo', 'run_as' => '',
+             'next_run_at' => null, 'last_run_at' => null, 'last_result' => null],
+        ],
+        default => [
+            ['key' => 'cron:/etc/cron.weekly/photo-backup:1', 'kind' => 'cron', 'source' => '/etc/cron.weekly/photo-backup', 'schedule' => '30 5 * * 0', 'command' => '/usr/local/bin/photo-backup.sh', 'run_as' => 'root',
+             'next_run_at' => null, 'last_run_at' => $iso($now - 3 * DAY), 'last_result' => null],
+            ['key' => 'at:12', 'kind' => 'at', 'source' => 'atq', 'schedule' => 'once', 'command' => '', 'run_as' => 'root',
+             'next_run_at' => $iso($now + 2 * DAY), 'last_run_at' => null, 'last_result' => null],
+        ],
+    };
+    $report('schedules', $device, ['timezone' => 'Etc/UTC', 'schedules' => $sched], $now - 600);
+
     // --- access: people, automation, services and the usual visitors
     $events = [];
     $event = static function (int $at, string $type, array $payload = [], string $severity = 'info') use (&$events, $first, $now, $id, $iso): void {
