@@ -16,7 +16,7 @@ cat > "$T/bin/trivy" <<'EOF'
 #!/bin/sh
 case "$1" in
   --version) printf 'Version: 0.99.0\n  UpdatedAt: 2026-12-29T00:00:00Z\n' ;;
-  fs)
+  rootfs)
     out=''
     while [ $# -gt 0 ]; do case "$1" in --output) out=$2 ;; esac; shift; done
     [ -e "$T/trivy-fail" ] && exit 1
@@ -65,6 +65,24 @@ check 'and no fixable finding was left out' 2 "$(last | jq '[.findings[] | selec
 fixture '["CRITICAL:1", "HIGH:1", "MEDIUM:1", "LOW:1"]'
 bash bin/spire-agent scan >/dev/null 2>&1; check 'more fixable than the limit still finishes' 0 "$?"
 check 'and keeps the most severe fixable' 'CRITICAL,HIGH,MEDIUM' "$(last | jq -r '[.findings[].severity] | join(",")')"
+
+# Advisories name source packages: one kernel CVE on every binary built from it
+# counts once, under the source name. A package without a source name keeps its own.
+cat > "$T/report.json" <<'EOF'
+{ "Results": [ {
+    "Packages": [ {"Name": "attic-image-6.6", "SrcName": "attic-kernel"},
+                  {"Name": "attic-headers-6.6", "SrcName": "attic-kernel"} ],
+    "Vulnerabilities": [
+      {"VulnerabilityID": "CVE-2026-9001", "PkgName": "attic-image-6.6", "InstalledVersion": "6.6",
+       "FixedVersion": "6.7", "Severity": "HIGH", "PrimaryURL": "https://example.com"},
+      {"VulnerabilityID": "CVE-2026-9001", "PkgName": "attic-headers-6.6", "InstalledVersion": "6.6",
+       "FixedVersion": "6.7", "Severity": "HIGH", "PrimaryURL": "https://example.com"},
+      {"VulnerabilityID": "CVE-2026-9002", "PkgName": "openssl", "InstalledVersion": "3.0",
+       "FixedVersion": "3.1", "Severity": "CRITICAL", "PrimaryURL": "https://example.com"} ] } ] }
+EOF
+bash bin/spire-agent scan >/dev/null 2>&1; check 'a source-package report still finishes' 0 "$?"
+check 'one finding per source package and CVE' 2 "$(last | jq '.findings | length')"
+check 'binaries built from one source count once' 'attic-kernel,openssl' "$(last | jq -r '[.findings[].package] | sort | join(",")')"
 
 touch "$T/trivy-fail"
 bash bin/spire-agent scan >/dev/null 2>&1; check 'a failed scan fails the unit' 1 "$?"

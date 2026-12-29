@@ -458,15 +458,22 @@ scan() {
   have trivy || { log "scan: trivy is not installed"; return 1; }
   # A scan of the whole filesystem can outlast Trivy's default five minutes on a
   # slow disk; the unit gives it an hour, and this leaves room for the database.
-  TRIVY_CACHE_DIR="$STATE_DIR/trivy" trivy fs --quiet --scanners vuln --timeout 30m \
-    --format json --output "$out" / || status=error
+  # rootfs is the scan Trivy documents for a host machine; fs is for project
+  # directories. --list-all-pkgs keeps every package in the report, not only
+  # the vulnerable ones, so the source map below can resolve each name.
+  TRIVY_CACHE_DIR="$STATE_DIR/trivy" trivy rootfs --quiet --scanners vuln --timeout 30m \
+    --list-all-pkgs --format json --output "$out" / || status=error
   # An empty or broken report must never look like "everything is fixed".
   jq -e '(.Results | length) > 0' "$out" >/dev/null 2>&1 || { status=error; echo '{}' > "$out"; }
-  # Deduplicated, then ordered so a clip never drops what someone can act on:
-  # findings a fix exists for go first, most severe within each group. The
-  # server takes at most FINDINGS_MAX per scan.
-  jq -c '[.Results[]?.Vulnerabilities[]? | {
-          vulnerability_id: .VulnerabilityID, package: .PkgName[0:120], installed_version: .InstalledVersion[0:40],
+  # Advisories name source packages, so one kernel CVE lands on every binary
+  # built from it. Count each CVE once per source package instead. Then order
+  # so a clip never drops what someone can act on: findings a fix exists for
+  # go first, most severe within each group. The server takes at most
+  # FINDINGS_MAX per scan.
+  jq -c '[.Results[]?
+          | (reduce .Packages[]? as $p ({}; .[$p.Name] = ($p.SrcName // $p.Name))) as $src
+          | .Vulnerabilities[]? | {
+          vulnerability_id: .VulnerabilityID, package: ($src[.PkgName] // .PkgName)[0:120], installed_version: .InstalledVersion[0:40],
           fixed_version: ((.FixedVersion // "")[0:40]), severity: .Severity, url: .PrimaryURL }]
         | unique_by([.vulnerability_id, .package])
         | sort_by((if .fixed_version == "" then 1 else 0 end), {CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3}[.severity] // 4)' "$out" > "$findings"

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-29
+
+### Changed
+
+- A scan counts each CVE once per source package: one kernel CVE used to land
+  on every binary built from it, the same finding thousands of times over.
+  The nightly scan also moves to the rootfs scan Trivy documents for a running
+  system, so the language packages it reports may shift a little.
+
 ## [2.4.1] - 2026-12-29
 
 ### Fixed

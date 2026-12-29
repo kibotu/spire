@@ -188,3 +188,15 @@ Steps:
       overview names a partial scan unknown instead of failed.
   - check: `agent/tests/scan.sh` green (11 checks), all four agent scripts and the full
     backend suite green. **Done 2026-12-29**: 171 tests, 928 assertions, smoke green.
+
+## Scan dedup (2.5.0)
+
+- [x] **O. One finding per source package.** Advisories name source packages, so one
+      kernel CVE landed on every binary built from it. The scan resolves each package
+      to its source name and counts each CVE once per source. The nightly scan is the
+      rootfs scan Trivy documents for a host machine, with `--list-all-pkgs` so every
+      package is in the report.
+  - check: `agent/tests/scan.sh` green (14 checks, three new); events, delivery,
+    updates and schedules suites green. **Done 2026-12-29**: tagged v2.5.0.
+    Open: the overview's fixable join still matches binary package names, so
+    source-named findings no longer match pending kernel updates. Owner decides.
