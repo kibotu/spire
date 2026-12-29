@@ -23,6 +23,11 @@ $ip = Request::clientIp(
 
 $next = safeNext(isset($_REQUEST['next']) ? (string)$_REQUEST['next'] : null);
 $error = '';
+$messages = [
+    'invalid' => 'Email or password is wrong.',
+    'slow_down' => 'Too many failed attempts. Try again later.',
+    'disabled' => 'Password-less sign-in is off on this site.',
+];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // The form echoes the guard cookie; without it the POST did not come from our page.
@@ -54,22 +59,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $audit->write('admin', 'login.failed', mb_substr($email, 0, 80));
         $error = 'invalid';
     }
+} elseif (isset($_GET['error']) && is_string($_GET['error']) && isset($messages[$_GET['error']])) {
+    // Only keys we already know: the query string never becomes the message.
+    $error = $_GET['error'];
 }
 
 // Fresh guard cookie for the form (or after a failed attempt): random, short-lived, not HttpOnly.
 $guardValue = bin2hex(random_bytes(16));
 header('Set-Cookie: ' . Cookies::set('spire_login_guard', $guardValue, 600, is_https($config), '/', httpOnly: false));
 
-$messages = [
-    'invalid' => 'Email or password is wrong.',
-    'slow_down' => 'Too many failed attempts. Try again later.',
-];
-
 $body = '<div class="login-card">'
     . '<h2>Sign in</h2>'
     . ($error !== '' ? '<p class="form-error">' . e($messages[$error] ?? 'Sign-in failed.') . '</p>' : '')
     . '<form method="post" action="/login.php">'
     . '<input type="hidden" name="guard" value="' . e($guardValue) . '">'
+    . ($next !== '/' ? '<input type="hidden" name="next" value="' . e($next) . '">' : '')
     . '<label>Email<br><input type="email" name="email" required autocomplete="username" value="' . e((string)($_POST['email'] ?? '')) . '"></label>'
     . '<label>Password<br><input type="password" name="password" required autocomplete="current-password"></label>'
     . '<button type="submit" class="btn">Sign in</button>'

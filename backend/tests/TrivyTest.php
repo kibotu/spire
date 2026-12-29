@@ -114,6 +114,33 @@ final class TrivyTest extends ApiTestCase
         $this->assertNull($row['aliases']);
     }
 
+    public function testRealPackageNamesAreAccepted(): void
+    {
+        $device = $this->provision('Docker Runner');
+        $findings = [
+            array_merge($this->finding('CVE-2026-0101'), ['package' => 'libc6:armhf']),
+            array_merge($this->finding('CVE-2026-0102'), ['package' => '@scope/pkg']),
+            array_merge($this->finding('CVE-2026-0103'), ['package' => 'github.com/foo/bar']),
+        ];
+        [$status, $body] = $this->call('POST', '/trivy', $this->scan($device, 'scan-names', 'ok', $findings), $this->deviceToken($device));
+        $this->assertSame(200, $status);
+        $this->assertSame(3, $body['findings']);
+        $this->assertSame(
+            ['@scope/pkg', 'github.com/foo/bar', 'libc6:armhf'],
+            array_column($this->db->all('SELECT package_name FROM {p}trivy_findings ORDER BY package_name'), 'package_name'),
+        );
+    }
+
+    public function testAPackageNameWithASpaceIsRefused(): void
+    {
+        $device = $this->provision('Docker Runner');
+        $bad = $this->finding();
+        $bad['package'] = 'open ssl';
+        [$status] = $this->call('POST', '/trivy', $this->scan($device, 'scan-space', 'ok', [$bad]), $this->deviceToken($device));
+        $this->assertSame(422, $status);
+        $this->assertSame(0, (int)$this->db->one('SELECT COUNT(*) n FROM {p}trivy_scans')['n']);
+    }
+
     public function testInvalidSeverityIsRefused(): void
     {
         $device = $this->provision('Docker Runner');

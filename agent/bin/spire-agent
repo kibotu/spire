@@ -464,7 +464,7 @@ scan() {
     --arg db "$(TRIVY_CACHE_DIR="$STATE_DIR/trivy" trivy --version 2>/dev/null | awk '/UpdatedAt:/{print $2; exit}')" \
     '{ scan_id: $id, target: "filesystem", status: $status, scanner_version: $scanner[0:30], db_version: $db[0:30],
        findings: [.Results[]?.Vulnerabilities[]? | {
-         vulnerability_id: .VulnerabilityID, package: .PkgName, installed_version: .InstalledVersion[0:40],
+         vulnerability_id: .VulnerabilityID, package: .PkgName[0:120], installed_version: .InstalledVersion[0:40],
          fixed_version: ((.FixedVersion // "")[0:40]), severity: .Severity, url: .PrimaryURL }]
          | unique_by([.vulnerability_id, .package]) }' "$out" | send trivy || return 1
   [ "$status" = ok ]

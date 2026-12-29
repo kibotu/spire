@@ -42,6 +42,10 @@ check (code "$base/") 302 'portal gated when signed out'
 check (code "$base/login.php") 200 'login page answers'
 $loginHtml = (curl.exe -s "$base/login.php") -join "`n"
 if ($loginHtml -notmatch 'app\.js') { ok 'the login page loads no portal JS' } else { bad 'the login page loads portal JS' }
+$nextHtml = (curl.exe -s "$base/login.php?next=/updates.php") -join "`n"
+if ($nextHtml -match 'name="next"') { ok 'the login form keeps where you were going' } else { bad 'the login form dropped next' }
+$disabledHtml = (curl.exe -s "$base/login.php?error=disabled") -join "`n"
+if ($disabledHtml -match 'Password-less sign-in is off') { ok 'a disabled dev-login says so' } else { bad 'the disabled dev-login message is missing' }
 check (code "$base/api/v1/health") 401 'health refuses anonymous callers'
 check (code -H "X-API-Key: $apiKey" "$base/api/v1/health") 200 'health answers with the api key'
 check (code -X POST -H "X-API-Key: $apiKey" "$base/api/v1/admin/devices") 403 'the read-only api key cannot provision devices'

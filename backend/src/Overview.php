@@ -19,6 +19,8 @@ final class Overview
     private const UPDATES_STALE = 93_600;
     /** Package lists older than this cannot prove that nothing is pending. */
     private const INDEX_STALE = 259_200;
+    /** Scans run nightly; two days without a good one cannot prove the box is patched. */
+    private const SCAN_STALE = 172_800;
     /** Days of availability on a device card. */
     public const DAYS = 30;
 
@@ -135,7 +137,9 @@ final class Overview
                 TIMESTAMPDIFF(SECOND, u.observed_at, NOW()) AS updates_age, TIMESTAMPDIFF(SECOND, u.index_at, NOW()) AS index_age,
                 (SELECT COUNT(*) FROM {p}pending_updates p WHERE p.device_id = d.id) AS pending_count,
                 (SELECT COUNT(*) FROM {p}pending_updates p WHERE p.device_id = d.id AND p.security = 1) AS pending_security,
-                EXISTS (SELECT 1 FROM {p}security_events e WHERE e.device_id = d.id) AS has_log
+                EXISTS (SELECT 1 FROM {p}security_events e WHERE e.device_id = d.id) AS has_log,
+                (SELECT s.status FROM {p}trivy_scans s WHERE s.device_id = d.id ORDER BY s.id DESC LIMIT 1) AS last_scan_status,
+                (SELECT TIMESTAMPDIFF(SECOND, COALESCE(s.finished_at, s.started_at), NOW()) FROM {p}trivy_scans s WHERE s.device_id = d.id ORDER BY s.id DESC LIMIT 1) AS last_scan_age
              FROM {p}devices d LEFT JOIN {p}update_status u ON u.device_id = d.id
              WHERE ' . ($key === null ? 'd.enabled = 1' : 'd.device_key = ?') . ' ORDER BY d.name, d.id',
             $key === null ? [] : [$key],
@@ -234,6 +238,10 @@ final class Overview
             (int)$d['updates_age'] > self::UPDATES_STALE => $answer('unknown', 'Not checked lately', 'The last update report is over a day old'),
             $d['index_at'] === null || (int)$d['index_age'] > self::INDEX_STALE => $answer('unknown', 'Package lists are outdated', 'The device cannot reach its package sources'),
             (int)$d['reboot_required'] === 1 => $answer('todo', 'Reboot to finish updating', 'Everything is installed'),
+            ($d['last_scan_status'] ?? null) !== null && $d['last_scan_status'] !== 'ok'
+                => $answer('unknown', 'The last vulnerability scan failed', 'A failed scan cannot say the device is patched'),
+            ($d['last_scan_status'] ?? null) === 'ok' && (int)$d['last_scan_age'] > self::SCAN_STALE
+                => $answer('unknown', 'Not scanned lately', 'The last good vulnerability scan is over two days old'),
             default => $answer('ok', 'Fully patched', 'Every available update is installed'),
         };
     }

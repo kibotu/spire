@@ -557,8 +557,9 @@ final class Ingestion
                 throw new HttpError(422, 'validation_failed', '"vulnerability_id" is required (1-40 characters of [A-Za-z0-9:_-]).');
             }
             $package = $finding['package'] ?? null;
-            if (!is_string($package) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$/', $package)) {
-                throw new HttpError(422, 'validation_failed', '"package" is required (1-80 characters of [A-Za-z0-9._+-]).');
+            // Same charset as pending updates, plus a leading @ for npm scopes.
+            if (!is_string($package) || !preg_match('/^[@A-Za-z0-9][A-Za-z0-9._+:@\/-]{0,119}$/', $package)) {
+                throw new HttpError(422, 'validation_failed', '"package" is required (1-120 characters of [@A-Za-z0-9._+:@/-]).');
             }
             $severity = strtoupper((string)($finding['severity'] ?? ''));
             if (!in_array($severity, self::TRIVY_SEVERITIES, true)) {

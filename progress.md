@@ -164,3 +164,16 @@ Steps:
   - check: script syntax checks; the verify step itself runs on the next deploy.
     **Done 2026-12-29**: `bash -n` and PowerShell parser clean; header check exercised on
     sample good and bad responses; live check runs on the next deploy.
+
+## After the grill
+
+- [x] **L. Trivy names and the Patched verdict**. Accept the package names Trivy actually
+      reports (`libc6:armhf`, `@scope/pkg`, module paths). A failed or stale last scan is
+      unknown, never "fully patched". Never-scanned stays optional.
+  - check: PHPUnit for the new names, the refused space, a failed scan and a stale scan;
+    `.\test.ps1` green.
+    **Done 2026-12-29**: 171 tests, 926 assertions, smoke green. Production was not deployed.
+- [x] **M. Sign-in**. The login form keeps `?next=`. A production hit on `dev-login.php`
+      shows that password-less sign-in is off.
+  - check: smoke greps the login page for the hidden `next` field and the disabled message.
+    **Done 2026-12-29**: both smoke checks green.

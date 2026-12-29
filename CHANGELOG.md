@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-29
+
 ### Added
 
 - The Schedules tab sorts by any column: click a header, click again to turn it around; the
@@ -30,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alert text no longer breaks on payload fields that are not strings.
 - The activity page's total counts events that match the active filter.
 - Deploy verifies that `dev-login.php` is disabled on the live site.
+- Trivy findings accept the package names scanners actually report (`libc6:armhf`,
+  `@scope/pkg`, module paths). A failed or stale last scan is unknown, never "fully patched".
+- Sign-in keeps `?next=`, and a production hit on `dev-login.php` says password-less
+  sign-in is off.
 
 ## [2.3.0] - 2026-12-29
 

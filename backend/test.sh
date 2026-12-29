@@ -14,6 +14,8 @@ check "$(code localhost:18081/secrets.yml)" 403 "secrets.yml is denied"
 check "$(code localhost:18081/)" 302 "portal gated when signed out"
 check "$(code localhost:18081/login.php)" 200 "login page answers"
 check "$(curl -s localhost:18081/login.php | grep -c 'app.js')" 0 "the login page loads no portal JS"
+check "$(curl -s 'localhost:18081/login.php?next=/updates.php' | grep -c 'name="next"')" 1 "the login form keeps where you were going"
+check "$(curl -s 'localhost:18081/login.php?error=disabled' | grep -c 'Password-less sign-in is off')" 1 "a disabled dev-login says so"
 
 API_KEY=$(docker compose exec -T web php bin/secret.php production.api_key)
 SERVICE_KEY=$(docker compose exec -T web php bin/secret.php production.service_key)
