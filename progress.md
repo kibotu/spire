@@ -133,3 +133,10 @@ Steps:
     sorts (ascending, descending, aria-sort), every filter, the search and the no-matches
     line; screenshots at 1440 and 390 px, light and dark. **Done 2026-12-29**: suite and
     smoke green (162 tests), behaviour checked live.
+- [x] **G. Demo workflow: re-runs that do not stack artifacts**. Re-running a failed demo
+      job uploaded a second `github-pages` artifact into the same run and `deploy-pages`
+      refuses duplicates. The job now drops its own earlier artifacts before uploading.
+      The first failure was a different story: the artifact API answered an empty list for
+      the artifact it had just created — transient, and with the cleanup in place a re-run
+      is a valid remedy again.
+  - check: a fresh run green, and the demo page serves the sortable table.

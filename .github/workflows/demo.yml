@@ -13,6 +13,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write  # dropping this run's own earlier artifacts, see below
 
 concurrency:
   group: pages
@@ -34,6 +35,17 @@ jobs:
         working-directory: backend
 
       - run: bash .github/scripts/snapshot-demo.sh http://localhost:18081 _site
+
+      - name: Drop earlier uploads of this run
+        # A re-run uploads a second github-pages artifact while the old one still
+        # belongs to this run, and deploy-pages refuses to choose between
+        # duplicates. One name, one artifact, however often this job runs.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "github-pages") | .id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
 
       - uses: actions/upload-pages-artifact@v3
         with:
