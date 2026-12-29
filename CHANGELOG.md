@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-29
+
 ### Fixed
 
 - A filesystem scan gets thirty minutes instead of Trivy's default five: a slow disk

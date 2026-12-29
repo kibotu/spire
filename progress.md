@@ -118,8 +118,9 @@ Steps:
 1. Done 2026-12-29: committed, pushed and tagged `v2.3.0`; the backend is deployed (migration
    013 applied, health serves 2.3.0); all four Pis run agent 2.3.0 and navi's schedules are
    in production.
-2. `spire-agent-scan.timer` failed on navi last night — the Schedules tab shows it; worth a
-   look at `sudo journalctl -u spire-agent@scan -e` there.
+2. The navi scan-timer failure has its fix (thirty-minute scan, fixable-first clip) and
+   ships as 2.4.1, but is not deployed yet. After the deploy and an agent update on navi,
+   check `sudo journalctl -u spire-agent@scan -e` there.
 3. The pin bump in e:/pis is in the working tree, uncommitted (this repo commits on request).
    The other three Pis send their schedules on their hourly tick.
 4. Sortable columns and filters on the Schedules tab (step F below) are done and verified but
@@ -177,3 +178,13 @@ Steps:
       shows that password-less sign-in is off.
   - check: smoke greps the login page for the hidden `next` field and the disabled message.
     **Done 2026-12-29**: both smoke checks green.
+
+## Scan timer (2.4.1)
+
+- [x] **N. A scan outlasts a slow disk and a big report**. Thirty minutes instead of
+      Trivy's default five. A report over the server's 20 000 findings is clipped:
+      findings with a fix go first, most severe within each group, then the most severe
+      of the rest, and the scan says partial, so nothing left out looks resolved. The
+      overview names a partial scan unknown instead of failed.
+  - check: `agent/tests/scan.sh` green (11 checks), all four agent scripts and the full
+    backend suite green. **Done 2026-12-29**: 171 tests, 928 assertions, smoke green.
