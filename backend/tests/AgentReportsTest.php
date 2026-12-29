@@ -98,6 +98,25 @@ final class AgentReportsTest extends ApiTestCase
         $this->assertSame([], $this->unexpected());
     }
 
+    public function testUnapprovedListenersAreCapped(): void
+    {
+        $device = $this->provision();
+        $id = (int)$this->deviceRow($device['device_key'])['id'];
+        $this->assertSame(200, $this->report($device, 'listeners', ['listeners' => [['proto' => 'tcp', 'port' => 22, 'process' => 'sshd']]], 7200));
+        for ($i = 0; $i < 3; $i++) {
+            $batch = [];
+            for ($j = 1; $j <= 200; $j++) {
+                $batch[] = ['proto' => 'tcp', 'port' => 1000 + $i * 200 + $j, 'process' => 'churn'];
+            }
+            $this->assertSame(200, $this->report($device, 'listeners', ['listeners' => $batch], 3600 - $i * 600));
+        }
+        $pending = $this->db->all('SELECT port FROM {p}listeners WHERE device_id = ? AND approved_at IS NULL ORDER BY port', [$id]);
+        $this->assertCount(500, $pending);
+        $this->assertSame(100, count(array_filter($pending, static fn(array $r): bool => (int)$r['port'] <= 1200)), 'the oldest batch was trimmed');
+        $this->assertSame(1600, (int)$pending[499]['port'], 'the newest ones stay');
+        $this->assertSame(1, (int)$this->db->one('SELECT COUNT(*) n FROM {p}listeners WHERE device_id = ? AND approved_at IS NOT NULL', [$id])['n'], 'approved rows are never pruned');
+    }
+
     public function testAServiceThatRollsItsPortIsTheSameService(): void
     {
         $device = $this->provision();

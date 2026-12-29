@@ -46,8 +46,7 @@ final class HeartbeatTest extends ApiTestCase
         $this->assertNotNull($row['first_seen_at']);
         $this->assertNotNull($row['last_seen_at']);
 
-        // Embedded service checks land in the registry and the check history.
-        $this->assertSame(2, (int)$this->db->one('SELECT COUNT(*) n FROM {p}services WHERE device_id = ?', [(int)$row['id']])['n']);
+        // Embedded service checks land in the check history.
         $this->assertSame(2, (int)$this->db->one('SELECT COUNT(*) n FROM {p}service_checks WHERE device_id = ?', [(int)$row['id']])['n']);
         $this->assertSame(1, (int)$this->db->one('SELECT COUNT(*) n FROM {p}heartbeats WHERE device_id = ?', [(int)$row['id']])['n']);
     }

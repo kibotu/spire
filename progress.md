@@ -140,3 +140,27 @@ Steps:
       the artifact it had just created — transient, and with the cleanup in place a re-run
       is a valid remedy again.
   - check: a fresh run green, and the demo page serves the sortable table.
+
+## Security and robustness pass
+
+- [x] **H. Agent reports stay inside the server's limits**. New redaction rules for `sshpass -p`,
+  `curl -u`/`--user` and `mysql -p <secret>`. Event payload strings are clipped to 1024 JSON
+  bytes. Schedule keys are made legal and unique (hashed when changed), and schedule fields are
+  clipped to the server's byte limits — one odd pm2 name or a long command no longer rejects the
+  whole hourly report.
+  - check: `agent/tests/events.sh`, `schedules.sh`, `delivery.sh`, `updates.sh` green.
+    **Done 2026-12-29**: all four green.
+- [x] **I. Backend limits, retries and atomic writes**. A per-device daily byte budget (16 MiB)
+  beside the per-minute and per-hour caps; rate-limit cleanup only touches its own buckets.
+  Unapproved listeners capped at 500 per device. Event payloads must be JSON objects; alert
+  text survives non-string payload fields. A failed digest send releases the day for a retry.
+  Device rotate, revoke and purge are one transaction each. The write-only `services` table is
+  dropped (migration 014).
+  - check: `cd backend && .\test.ps1` green, including the new tests.
+    **Done 2026-12-29**: 168 tests, 910 assertions, smoke green.
+- [x] **J. Deploy verify checks dev-login**. `deploy.sh` and `deploy.ps1` fail unless
+  `/dev-login.php` answers 302 to `/login.php?error=disabled` without a session cookie.
+  Changelog updated under Unreleased.
+  - check: script syntax checks; the verify step itself runs on the next deploy.
+    **Done 2026-12-29**: `bash -n` and PowerShell parser clean; header check exercised on
+    sample good and bad responses; live check runs on the next deploy.

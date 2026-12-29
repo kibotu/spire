@@ -125,6 +125,34 @@ echo '{"pm2":[]}' > "$T/in"
 out=$(collect < "$T/in")
 check 'pm2: installed but idle is still a hint' 'pm2:installed' "$(jq -r '.schedules[0].key' <<< "$out")"
 
+# --- odd names and oversized fields are made server-legal, never sent raw
+: > "$T/in"; : > "$T/j"
+printf -v long '%*s' 150 ''; long=${long// /a}
+many=$(printf 'é%.0s' $(seq 1 300))
+cat >> "$T/in" <<EOF
+{"pm2":[{"name":"web app","script":"/usr/bin/node","args":["server.js"]},{"name":"web_app","script":"/bin/cat","args":[]},{"name":"$long 1","script":"/bin/true","args":[]},{"name":"$long 2","script":"/bin/true","args":[]}]}
+{"cron":"/etc/cron.d/$long$long","system":true,"lines":["0 3 * * * root /bin/echo $many"]}
+EOF
+out=$(collect < "$T/in")
+check 'odd names: every key is legal, unique and bounded' 'true' \
+  "$(jq -e '([.schedules[].key] | length) == ([.schedules[].key] | unique | length)
+        and all(.schedules[]; (.key | test("^[A-Za-z0-9._:@/-]{1,160}$")))' <<< "$out" >/dev/null 2>&1 && echo true)"
+check 'odd names: a space never leaks into a key, and similar long names stay apart' 'true' \
+  "$(jq -e '[.schedules[] | select(.kind == "pm2") | .key] as $k
+        | ($k | length) == 4
+          and ($k | map(select(test(" "))) | length) == 0
+          and ([$k[] | select(startswith("pm2:web_app"))] | length) == 2
+          and ([$k[] | select(test("^pm2:a+"))] | length) == 2
+          and ($k | unique | length) == 4' <<< "$out" >/dev/null 2>&1 && echo true)"
+check 'oversized fields are clipped by bytes' 'true' \
+  "$(jq -e 'all(.schedules[];
+        ((.source | utf8bytelength) <= 160)
+    and ((.schedule | utf8bytelength) <= 80)
+    and ((.command | utf8bytelength) <= 500)
+    and ((.run_as | utf8bytelength) <= 60))' <<< "$out" >/dev/null 2>&1 && echo true)"
+check 'long unicode command is cut by bytes between characters' '500' \
+  "$(jq -r '.schedules[] | select(.kind == "cron") | .command | utf8bytelength' <<< "$out")"
+
 # --- evidence outside the window, or in the future, says nothing
 : > "$T/in"; : > "$T/j"
 echo '{"cron":"/etc/crontab","system":true,"lines":["0 3 * * * root /usr/local/bin/old.sh","0 4 * * * root /usr/local/bin/future.sh"]}' >> "$T/in"
@@ -172,7 +200,8 @@ check 'the whole agent builds a report on this machine' 'true' "$([ -n "$out" ] 
 check 'the report carries the timezone' 'true' "$(jq -r '.timezone | length > 0' <<< "$out")"
 check 'every entry passes what the server insists on' 'true' \
   "$(jq -e '[.schedules[] | (.key | test("^[A-Za-z0-9._:@/-]{1,160}$")) and (.kind | IN("cron","anacron","timer","at","pm2"))
-        and ((.source | length) <= 160) and ((.schedule | length) <= 80) and ((.command | length) <= 500) and ((.run_as | length) <= 60)
+        and ((.source | utf8bytelength) <= 160) and ((.schedule | utf8bytelength) <= 80)
+        and ((.command | utf8bytelength) <= 500) and ((.run_as | utf8bytelength) <= 60)
         and ((.last_result == null) or (.last_result == "ok") or (.last_result == "error"))
         and ((.next_run_at == null) or (.next_run_at | test("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$")))
         and ((.last_run_at == null) or (.last_run_at | test("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$")))] | all' <<< "$out" >/dev/null 2>&1 && echo true)"

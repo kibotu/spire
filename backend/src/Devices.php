@@ -47,13 +47,15 @@ final class Devices
             return null;
         }
         $token = bin2hex(random_bytes(24));
-        $this->db->run(
-            'UPDATE {p}device_credentials SET revoked_at = NOW(), rotated_at = NOW() WHERE device_id = ? AND revoked_at IS NULL',
-            [(int)$device['id']],
-        );
-        $this->db->run('INSERT INTO {p}device_credentials (device_id, token_hash, label) VALUES (?, ?, ?)', [(int)$device['id'], hash('sha256', $token), 'rotated']);
-        $this->audit->write('admin', 'device.rotate', $deviceKey);
-        return ['device_key' => $deviceKey, 'token' => $token];
+        return $this->db->transaction(function () use ($device, $deviceKey, $token): array {
+            $this->db->run(
+                'UPDATE {p}device_credentials SET revoked_at = NOW(), rotated_at = NOW() WHERE device_id = ? AND revoked_at IS NULL',
+                [(int)$device['id']],
+            );
+            $this->db->run('INSERT INTO {p}device_credentials (device_id, token_hash, label) VALUES (?, ?, ?)', [(int)$device['id'], hash('sha256', $token), 'rotated']);
+            $this->audit->write('admin', 'device.rotate', $deviceKey);
+            return ['device_key' => $deviceKey, 'token' => $token];
+        });
     }
 
     /** Disable the device and revoke every credential. Its data stays for the investigation. */
@@ -63,10 +65,12 @@ final class Devices
         if ($device === null) {
             return false;
         }
-        $this->db->run('UPDATE {p}devices SET enabled = 0 WHERE id = ?', [(int)$device['id']]);
-        $this->db->run('UPDATE {p}device_credentials SET revoked_at = NOW() WHERE device_id = ? AND revoked_at IS NULL', [(int)$device['id']]);
-        $this->audit->write('admin', 'device.revoke', $deviceKey);
-        return true;
+        return $this->db->transaction(function () use ($device, $deviceKey): bool {
+            $this->db->run('UPDATE {p}devices SET enabled = 0 WHERE id = ?', [(int)$device['id']]);
+            $this->db->run('UPDATE {p}device_credentials SET revoked_at = NOW() WHERE device_id = ? AND revoked_at IS NULL', [(int)$device['id']]);
+            $this->audit->write('admin', 'device.revoke', $deviceKey);
+            return true;
+        });
     }
 
     /** Hard delete: the device and every row of its data. For test junk or after an
@@ -78,14 +82,16 @@ final class Devices
             return false;
         }
         $id = (int)$device['id'];
-        // FK cascades take services, inventory and trivy scans+findings with the device row;
-        // these tables have no FK, so they go first.
-        foreach (['heartbeats', 'service_checks', 'security_events', 'metric_samples', 'alerts'] as $table) {
-            $this->db->run("DELETE FROM {p}{$table} WHERE device_id = ?", [$id]);
-        }
-        $this->db->run('DELETE FROM {p}devices WHERE id = ?', [$id]);
-        $this->audit->write('admin', 'device.purge', $deviceKey);
-        return true;
+        return $this->db->transaction(function () use ($id, $deviceKey): bool {
+            // FK cascades take inventory and trivy scans+findings with the device row;
+            // these tables have no FK, so they go first.
+            foreach (['heartbeats', 'service_checks', 'security_events', 'metric_samples', 'alerts'] as $table) {
+                $this->db->run("DELETE FROM {p}{$table} WHERE device_id = ?", [$id]);
+            }
+            $this->db->run('DELETE FROM {p}devices WHERE id = ?', [$id]);
+            $this->audit->write('admin', 'device.purge', $deviceKey);
+            return true;
+        });
     }
 
     /** Resolve a device token to its device. Only live (unrevoked) credentials of enabled devices count. */

@@ -109,6 +109,11 @@ VER=$(php -r 'echo json_decode($argv[1])->version;' "$HEALTH")
 [[ $(code "$BASE_URL/secrets.yml") =~ ^(403|404)$ ]] && ok "secrets.yml is not served" || die "secrets.yml is reachable over HTTP!"
 [[ $(code "$BASE_URL/") == 302 ]] && ok "portal redirects to sign-in" || die "portal is reachable without login!"
 [[ $(code "$BASE_URL/login.php") == 200 ]] && ok "login page answers" || die "login page not reachable"
+DEVLOGIN=$(curl -s -D - -o /dev/null --max-time 30 "$BASE_URL/dev-login.php" | tr -d '\r')
+[[ $(head -n 1 <<< "$DEVLOGIN") =~ ^HTTP/[0-9.]+[[:space:]]302 ]] \
+  && grep -qi '^location: /login\.php?error=disabled$' <<< "$DEVLOGIN" \
+  && ! grep -qi '^set-cookie:' <<< "$DEVLOGIN" \
+  && ok "dev-login is disabled" || die "dev-login answers on the live site!"
 # No device round trip here on purpose: provisioning in production leaves clutter in the
 # registry. The pipeline is proven by the local smoke test and the PHPUnit suite instead;
 # the remote verify stays read-only.

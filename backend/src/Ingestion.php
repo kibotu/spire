@@ -13,6 +13,8 @@ final class Ingestion
     public const SCHEMA_VERSION = 1;
     /** Seconds into the future tolerated before a timestamp is refused (broken clock or replay). */
     public const MAX_FUTURE_SKEW = 120;
+    /** Request bytes one device may send per UTC day; a flood hits this long before storage does. */
+    public const MAX_BYTES_PER_DAY = 16_777_216;
     private const MAX_METRICS = 500;
     private const MAX_EVENTS = 250;
     private const MAX_CHECKS = 50;
@@ -20,6 +22,8 @@ final class Ingestion
     private const MAX_CONTAINERS = 200;
     private const MAX_RUNTIMES = 50;
     private const MAX_LISTENERS = 200;
+    /** Unapproved rows only matter until someone looks; a churning service must not grow them forever. */
+    private const MAX_UNAPPROVED_LISTENERS = 500;
     private const MAX_SCHEDULES = 200;
     private const SCHEDULE_KINDS = ['cron', 'anacron', 'timer', 'at', 'pm2'];
     /** Linux hands out ports from here on by itself (net.ipv4.ip_local_port_range). */
@@ -39,11 +43,12 @@ final class Ingestion
         private readonly Devices $devices,
         private readonly int $perMinute = 120,
         private readonly int $perHour = 2000,
+        private readonly int $perDay = self::MAX_BYTES_PER_DAY,
     ) {}
 
     public function heartbeat(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -92,7 +97,7 @@ final class Ingestion
 
     public function metrics(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -126,7 +131,7 @@ final class Ingestion
 
     public function inventory(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -231,7 +236,7 @@ final class Ingestion
     /** What the package manager could install right now, and when it last did. Replaces the previous report. */
     public function updates(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -297,7 +302,7 @@ final class Ingestion
      */
     public function listeners(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -336,6 +341,16 @@ final class Ingestion
                     [$deviceId, $proto, $port, $process, $observedAt, $observedAt, $fine ? $observedAt : null],
                 );
             }
+            $this->db->run(
+                'DELETE l FROM {p}listeners l
+                 LEFT JOIN (
+                     SELECT proto, port, process FROM {p}listeners
+                     WHERE device_id = ? AND approved_at IS NULL
+                     ORDER BY last_seen_at DESC, proto, port, process LIMIT ' . self::MAX_UNAPPROVED_LISTENERS . '
+                 ) keep ON keep.proto = l.proto AND keep.port = l.port AND keep.process = l.process
+                 WHERE l.device_id = ? AND l.approved_at IS NULL AND keep.proto IS NULL',
+                [$deviceId, $deviceId],
+            );
         });
         return new Response(200, ['status' => 'accepted', 'listeners' => count($rows)]);
     }
@@ -346,7 +361,7 @@ final class Ingestion
      */
     public function schedules(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -412,7 +427,7 @@ final class Ingestion
 
     public function serviceChecks(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -440,7 +455,7 @@ final class Ingestion
 
     public function events(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -467,6 +482,10 @@ final class Ingestion
                     throw new HttpError(422, 'validation_failed', '"severity" must be info, notice, warning, error or critical.');
                 }
                 $payload = $event['payload'] ?? null;
+                // The schema says object; anything else breaks readers that look up keys by name.
+                if ($payload !== null && (!is_array($payload) || ($payload !== [] && array_is_list($payload)))) {
+                    throw new HttpError(422, 'validation_failed', '"payload" must be a JSON object.');
+                }
                 $json = $payload === null ? null : json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 if ($json !== null && (strlen($json) > self::MAX_PAYLOAD_BYTES || $json === false)) {
                     throw new HttpError(422, 'payload_too_large', '"payload" must be at most ' . self::MAX_PAYLOAD_BYTES . ' bytes.');
@@ -507,7 +526,7 @@ final class Ingestion
 
     public function trivy(Request $r, array $device): Response
     {
-        $this->rateLimit($device);
+        $this->rateLimit($r, $device);
         $body = $r->json();
         [$deviceId, $observedAt] = $this->envelope($body, $device);
 
@@ -677,10 +696,12 @@ final class Ingestion
         return [(int)$device['id'], gmdate('Y-m-d H:i:s', $ts)];
     }
 
-    /** Fixed one-minute windows per device; generous defaults. */
-    private function rateLimit(array $device, ?int $now = null): void
+    /** Fixed one-minute windows and a daily byte budget per device; generous defaults. */
+    private function rateLimit(Request $r, array $device, ?int $now = null): void
     {
-        $minute = intdiv($now ?? time(), 60);
+        $now ??= time();
+        $minute = intdiv($now, 60);
+        $day = intdiv($now, 86_400);
         $bucket = 'ingest|' . $device['id'];
         // hits seeded to 1 on insert - the ON DUPLICATE branch only increments,
         // and a 0 would make the first request of a window free (cap+1 leak).
@@ -694,10 +715,25 @@ final class Ingestion
             [$minute, $bucket, $minute - 60],
         );
         if ((int)$row['cur'] > $this->perMinute || (int)$row['hour'] > $this->perHour) {
-            throw new HttpError(429, 'rate_limited', 'Too many reports from this device.', ['Retry-After' => (string)(60 - ($now ?? time()) % 60)]);
+            throw new HttpError(429, 'rate_limited', 'Too many reports from this device.', ['Retry-After' => (string)(60 - $now % 60)]);
+        }
+        $bytesBucket = 'ingest-bytes|' . $device['id'];
+        $bytes = strlen($r->rawBody);
+        $this->db->run(
+            'INSERT INTO {p}rate_limits (bucket, `window`, hits) VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE hits = LEAST(hits + VALUES(hits), 4294967295)',
+            [$bytesBucket, $day, $bytes],
+        );
+        $used = (int)$this->db->one(
+            'SELECT hits FROM {p}rate_limits WHERE bucket = ? AND `window` = ?',
+            [$bytesBucket, $day],
+        )['hits'];
+        if ($used > $this->perDay) {
+            throw new HttpError(429, 'rate_limited', 'Daily data budget for this device is used up.', ['Retry-After' => (string)(($day + 1) * 86_400 - $now)]);
         }
         if (random_int(1, 100) === 1) {
-            $this->db->run('DELETE FROM {p}rate_limits WHERE `window` < ?', [$minute - 60]);
+            $this->db->run("DELETE FROM {p}rate_limits WHERE bucket LIKE 'ingest|%' AND `window` < ?", [$minute - 60]);
+            $this->db->run("DELETE FROM {p}rate_limits WHERE bucket LIKE 'ingest-bytes|%' AND `window` < ?", [$day - 1]);
         }
     }
 
@@ -707,10 +743,6 @@ final class Ingestion
             'INSERT IGNORE INTO {p}service_checks (device_id, service_name, status, latency_ms, error_category, checked_at, received_at)
              VALUES (?, ?, ?, ?, ?, ?, NOW())',
             [$deviceId, $service, $status, $latency, $category, $observedAt],
-        );
-        $this->db->run(
-            'INSERT INTO {p}services (device_id, name) VALUES (?, ?) ON DUPLICATE KEY UPDATE updated_at = NOW()',
-            [$deviceId, $service],
         );
     }
 

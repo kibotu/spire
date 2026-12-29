@@ -26,12 +26,13 @@ final class Api
     private readonly Retention $retention;
     private readonly Digest $digest;
 
-    /** @param int|null $ingestPerMinute lowers the per-device ingestion limit (tests); null = production default */
-    public function __construct(private readonly Config $config, private readonly Db $db, ?string $migrationsDir = null, ?int $ingestPerMinute = null)
+    /** @param int|null $ingestPerMinute lowers the per-device ingestion limit (tests); null = production default
+     *  @param int|null $ingestBytesPerDay lowers the per-device daily byte budget (tests); null = production default */
+    public function __construct(private readonly Config $config, private readonly Db $db, ?string $migrationsDir = null, ?int $ingestPerMinute = null, ?int $ingestBytesPerDay = null)
     {
         $this->audit = new Audit($db);
         $this->devices = new Devices($db, $this->audit);
-        $this->ingestion = new Ingestion($db, $this->devices, $ingestPerMinute ?? 120, 2000);
+        $this->ingestion = new Ingestion($db, $this->devices, $ingestPerMinute ?? 120, 2000, $ingestBytesPerDay ?? Ingestion::MAX_BYTES_PER_DAY);
         $this->alerts = new Alerts($db, new Mailer($config), $config);
         $this->overview = new Overview($db);
         $this->activity = new Activity($db, $config);

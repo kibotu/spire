@@ -33,6 +33,30 @@ def norm: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
 def iso_at($v): if ($v | type) == "number" and $v > 0 then ($v | todate) else null end;
 def newest($a; $b): ([$a // 0, $b // 0] | max) as $m | if $m > 0 then $m else null end;
 
+# The server checks these fields by byte length and refuses the whole report
+# over one bad row (Ingestion::schedules).
+def field($n):
+  (if type == "string" then . elif . == null then "" else tostring end)
+  | gsub("[\\x00-\\x1F\\x7F]"; " ")
+  | clip($n);
+
+# Keys must match [A-Za-z0-9._:@/-]{1,160}. A changed key gets a hash of its raw
+# text, so two odd names cannot collapse into the same key after cleanup.
+def key_hash:
+  reduce explode[] as $c (5381; ((. * 33) + $c) % 4294967296)
+  | . as $n
+  | reduce range(0; 8) as $i ({n: $n, s: ""};
+      .n as $x
+      | {n: (($x - ($x % 16)) / 16),
+         s: ("0123456789abcdef"[($x % 16):(($x % 16) + 1)] + .s)})
+  | .s;
+
+def safe_key:
+  if test("^[A-Za-z0-9._:@/-]{1,160}$") then .
+  else . as $raw
+    | "\(($raw | gsub("[^A-Za-z0-9._:@/-]"; "_") | .[0:150]))-\($raw | key_hash)"
+  end;
+
 # ---- when things really ran --------------------------------------------------
 
 # cron writes "(user) CMD (command)" for every start. anacron writes
@@ -240,5 +264,11 @@ def pm2_entries:
                   ($in | timer_entries($shows; $unit_runs)),
                   ($in | at_entries),
                   ($in | pm2_entries) ]
-                | flatten | sort_by(.key) | .[:200]),
+                | flatten
+                | map((.key |= safe_key)
+                      | (.source |= field(160))
+                      | (.schedule |= field(80))
+                      | (.command |= field(500))
+                      | (.run_as |= field(60)))
+                | sort_by(.key) | .[:200]),
     timezone: $tz }

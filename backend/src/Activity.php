@@ -41,7 +41,7 @@ final class Activity
              WHERE $where ORDER BY e.observed_at DESC, e.id DESC LIMIT " . self::MAX_EVENTS,
             $params,
         );
-        $total = count($rows) < self::MAX_EVENTS ? count($rows)
+        $sqlTotal = count($rows) < self::MAX_EVENTS ? count($rows)
             : (int)$this->db->one("SELECT COUNT(*) n FROM {p}security_events e JOIN {p}devices d ON d.id = e.device_id WHERE $where", $params)['n'];
 
         $familiar = $this->familiarSources();
@@ -58,8 +58,10 @@ final class Activity
         }
         $to = time();
         $from = $to - $hours * 3600;
+        // SQL cannot count what only PHP filters out; say how many matched instead.
+        $total = $who !== '' || $attention ? count($events) : $sqlTotal;
         return [
-            'hours' => $hours, 'total' => $total, 'shown' => count($events), 'truncated' => $total > count($rows),
+            'hours' => $hours, 'total' => $total, 'shown' => count($events), 'truncated' => $sqlTotal > count($rows),
             'groups' => self::group($events), 'events' => $events,
             'marks' => self::marks($events, $from, $to, $lanes), 'from' => $from, 'to' => $to,
         ];

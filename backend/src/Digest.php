@@ -61,7 +61,12 @@ final class Digest
         $html = '<p>' . nl2br(htmlspecialchars($body, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')) . '</p><p><a href="' . htmlspecialchars($url, ENT_QUOTES) . '">Open Spire</a></p>';
 
         $sent = $this->mailer->send($subject, "$body\n\n$url", $html);
-        $this->db->run('UPDATE {p}digest_log SET sent = ?, open_alerts = ?, resolved_alerts = ? WHERE sent_on = ?', [$sent ? 1 : 0, $n, count($resolved), $today]);
-        return $sent;
+        if (!$sent) {
+            // Release the claim so the next run may try again.
+            $this->db->run('DELETE FROM {p}digest_log WHERE sent_on = ?', [$today]);
+            return false;
+        }
+        $this->db->run('UPDATE {p}digest_log SET sent = 1, open_alerts = ?, resolved_alerts = ? WHERE sent_on = ?', [$n, count($resolved), $today]);
+        return true;
     }
 }

@@ -39,4 +39,28 @@ final class RateLimitTest extends ApiTestCase
         $this->assertGreaterThan(0, $accepted);
         $this->assertSame(10, $refused + $accepted);
     }
+
+    public function testDailyByteBudgetIsEnforcedPerDevice(): void
+    {
+        $body = static fn(array $device): string => json_encode([
+            'schema_version' => 1,
+            'device_id' => $device['device_key'],
+            'observed_at' => gmdate('Y-m-d\TH:i:s\Z'),
+        ]);
+        $first = $this->provision('Pi One');
+        $budget = strlen($body($first)) + 5;
+        $api = new Api($this->config, $this->db, ingestBytesPerDay: $budget);
+        $send = static fn(array $device): int => $api->handle(new Request(
+            'POST',
+            '/heartbeat',
+            [],
+            ['x-device-token' => $device['token']],
+            $body($device),
+        ))->status;
+
+        $this->assertSame(200, $send($first));
+        $this->assertSame(429, $send($first), 'the second report exceeds the day budget');
+        $other = $this->provision('Pi Two');
+        $this->assertSame(200, $send($other), 'another device has its own budget');
+    }
 }

@@ -331,21 +331,21 @@ final class Alerts
               OR (e.event_type = 'account.group_added' AND e.severity = 'critical'))",
             'e.actor',
             static fn(array $e): string => $e['event_type'] === 'account.created'
-                ? "new account {$e['actor']}" . (($e['payload']['uid'] ?? '') === '0' ? ' with full root rights (UID 0)' : '')
-                : "{$e['actor']} joined the group " . ($e['payload']['group'] ?? '?'),
+                ? "new account {$e['actor']}" . (self::text($e['payload']['uid'] ?? null) === '0' ? ' with full root rights (UID 0)' : '')
+                : "{$e['actor']} joined the group " . self::text($e['payload']['group'] ?? null, '?'),
         );
     }
 
     private function forgedLog(int $ruleId, int $now): void
     {
         $this->evidence($ruleId, $now, "e.event_type = 'log.spoofed'", 'e.actor',
-            static fn(array $e): string => "{$e['actor']} wrote a line that pretends to be " . ($e['payload']['claims'] ?? 'a system service'));
+            static fn(array $e): string => "{$e['actor']} wrote a line that pretends to be " . self::text($e['payload']['claims'] ?? null, 'a system service'));
     }
 
     private function evidenceGap(int $ruleId, int $now): void
     {
         $this->evidence($ruleId, $now, "e.event_type = 'agent.gap'", "''",
-            static fn(array $e): string => 'lost ' . ($e['payload']['batches'] ?? 'some') . ' batches: ' . ($e['payload']['reason'] ?? 'unknown reason'));
+            static fn(array $e): string => 'lost ' . self::text($e['payload']['batches'] ?? null, 'some') . ' batches: ' . self::text($e['payload']['reason'] ?? null, 'unknown reason'));
     }
 
     /** The alert key of a listener, "tcp/8080 nginx". */
@@ -386,7 +386,8 @@ final class Alerts
             [$now - self::EVIDENCE_WINDOW, $ruleId],
         );
         foreach ($rows as $row) {
-            $row['payload'] = json_decode((string)$row['payload'], true) ?: [];
+            $decoded = is_string($row['payload']) ? json_decode($row['payload'], true) : null;
+            $row['payload'] = is_array($decoded) ? $decoded : [];
             $detail = $describe($row);
             if ($detail !== null) {
                 $this->open($ruleId, (int)$row['device_id'], (string)$row['subject'], $detail, $now);
@@ -394,9 +395,15 @@ final class Alerts
         }
     }
 
+    /** Payload values are whatever the device sent: only scalars become text. */
+    private static function text(mixed $v, string $fallback = ''): string
+    {
+        return is_scalar($v) && (string)$v !== '' ? (string)$v : $fallback;
+    }
+
     private static function command(array $event): string
     {
-        return '"' . mb_strimwidth((string)($event['payload']['command'] ?? 'a command'), 0, 120, '…') . '"';
+        return '"' . mb_strimwidth(self::text($event['payload']['command'] ?? null, 'a command'), 0, 120, '…') . '"';
     }
 
     /** Payload text never becomes an alert subject unless it really is an address. */

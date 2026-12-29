@@ -14,6 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answers — failed last, future schedules, past runs — beside the search box that was there.
   Worst-first stays the order the page arrives in.
 
+### Changed
+
+- Each device has a daily data budget of 16 MiB beside the per-minute and per-hour limits,
+  and unapproved listening ports are capped at 500 per device.
+- Event payloads must be a JSON object. The write-only `services` table is dropped
+  (migration 014). Device rotate, revoke and purge each write in one transaction.
+- A failed digest mail no longer claims the day; the next run tries again.
+
+### Fixed
+
+- The agent redacts `sshpass -p`, `curl -u`/`--user` and `mysql -p <secret>` properly. Long
+  event fields and schedule fields are clipped to what the server accepts, and odd pm2 or
+  cron names get legal, unique keys instead of rejecting the whole hourly report.
+- Alert text no longer breaks on payload fields that are not strings.
+- The activity page's total counts events that match the active filter.
+- Deploy verifies that `dev-login.php` is disabled on the live site.
+
 ## [2.3.0] - 2026-12-29
 
 ### Added

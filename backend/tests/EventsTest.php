@@ -85,7 +85,7 @@ final class EventsTest extends ApiTestCase
             'schema_version' => 1,
             'device_id' => $device['device_key'],
             'observed_at' => $this->now(),
-            'events' => [['event_id' => 'evt-0001-aaaa', 'event_type' => 'file.changed', 'payload' => str_repeat('x', 17_000)]],
+            'events' => [['event_id' => 'evt-0001-aaaa', 'event_type' => 'file.changed', 'payload' => ['data' => str_repeat('x', 17_000)]]],
         ], $this->deviceToken($device));
         $this->assertSame(422, $status);
         $this->assertSame('payload_too_large', $body['error']['code']);
@@ -161,6 +161,22 @@ final class EventsTest extends ApiTestCase
         ], $this->deviceToken($device));
         $this->assertSame(422, $status);
         $this->assertSame('clock_skew', $body['error']['code']);
+    }
+
+    public function testPayloadMustBeAnObject(): void
+    {
+        $device = $this->provision('Pi One');
+        foreach (['not an object', ['first', 'second']] as $bad) {
+            [$status, $body] = $this->call('POST', '/events', [
+                'schema_version' => 1,
+                'device_id' => $device['device_key'],
+                'observed_at' => $this->now(),
+                'events' => [['event_id' => 'evt-0001-aaaa', 'event_type' => 'file.changed', 'payload' => $bad]],
+            ], $this->deviceToken($device));
+            $this->assertSame(422, $status, json_encode($bad));
+            $this->assertSame('validation_failed', $body['error']['code']);
+        }
+        $this->assertSame(0, (int)$this->db->one('SELECT COUNT(*) n FROM {p}security_events')['n']);
     }
 
     public function testRejectedBatchLeavesNothingStored(): void

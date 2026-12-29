@@ -25,15 +25,16 @@ def time_us: (.__REALTIME_TIMESTAMP | tonumber?) // 0;
 
 # boot + journal position + a hint of the text: the same line always gets the
 # same id, so a batch that is sent twice is stored once.
-def event($type; $severity; $extra):
+def event($kind; $severity; $extra):
   (((.__SEQNUM // .__MONOTONIC_TIMESTAMP) | tonumber?) // 0) as $position
   | { event_id: "evt-\($boot[0:8])-\($position)-\(msg | @base64 | gsub("[+/=]"; "") | .[0:8])",
-      event_type: $type,
+      event_type: $kind,
       severity: $severity,
       source: "journald",
       observed_at: (time_us / 1000000 | floor | todate),
       payload: (($extra + { session: ._SYSTEMD_SESSION, message: (msg | redact) })
-                | with_entries(select(.value != null))) };
+                | with_entries(select(.value != null))
+                | walk(if type == "string" then clip_json(1024) else . end)) };
 
 def spoofed($claims):
   event("log.spoofed"; "critical";

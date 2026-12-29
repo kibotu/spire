@@ -214,6 +214,12 @@ $secretsCode = code "$baseUrl/secrets.yml"
 if ($secretsCode -in '403', '404') { ok 'secrets.yml is not served' } else { die 'secrets.yml is reachable over HTTP!' }
 if ((code "$baseUrl/") -ceq '302') { ok 'portal redirects to sign-in' } else { die 'portal is reachable without login!' }
 if ((code "$baseUrl/login.php") -ceq '200') { ok 'login page answers' } else { die 'login page not reachable' }
+$devLogin = (curl.exe -s -D - -o NUL --max-time 30 "$baseUrl/dev-login.php") -join "`n"
+if ($devLogin -match '(?m)^HTTP/\S+\s+302\b' -and $devLogin -match '(?im)^location:\s*/login\.php\?error=disabled\r?$' -and $devLogin -notmatch '(?im)^set-cookie:') {
+    ok 'dev-login is disabled'
+} else {
+    die 'dev-login answers on the live site!'
+}
 
 # No device round trip here on purpose: provisioning in production leaves clutter in the
 # registry. The pipeline is proven by the local smoke test and the PHPUnit suite instead;

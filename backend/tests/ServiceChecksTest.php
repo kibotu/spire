@@ -19,14 +19,13 @@ final class ServiceChecksTest extends ApiTestCase
         ];
     }
 
-    public function testChecksAreStoredAndServicesRegistered(): void
+    public function testChecksAreStored(): void
     {
         $device = $this->provision('DNS Pi', 'dns');
         [$status, $body] = $this->call('POST', '/service-checks', $this->checks($device), $this->deviceToken($device));
         $this->assertSame(200, $status);
         $this->assertSame(2, $body['checks']);
         $row = $this->deviceRow($device['device_key']);
-        $this->assertSame(2, (int)$this->db->one('SELECT COUNT(*) n FROM {p}services WHERE device_id = ?', [(int)$row['id']])['n']);
         $this->assertSame(2, (int)$this->db->one('SELECT COUNT(*) n FROM {p}service_checks WHERE device_id = ?', [(int)$row['id']])['n']);
     }
 

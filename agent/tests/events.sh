@@ -20,6 +20,7 @@ line() {
   [ -z "$3" ] || printf '%s\n' "$3" >> "$WORK/expected"
 }
 sudo_as() { printf '"SYSLOG_IDENTIFIER":"sudo","_UID":"%s","_EXE":"/usr/bin/sudo"' "$1"; }
+printf -v long '%*s' 17000 ''; long=${long// /x}
 
 # --- ssh
 line "$SSHD" 'Accepted publickey for alice from 198.51.100.7 port 52222 ssh2: ED25519 SHA256:abcd' 'ssh.login_success|info|alice|198.51.100.7'
@@ -28,6 +29,8 @@ line "$SSHD" 'Failed password for root from 2001:db8::9 port 44211 ssh2' 'ssh.lo
 line "$SSHD" 'Maximum authentication attempts exceeded for root from 203.0.113.9 port 44211 ssh2 [preauth]' 'ssh.login_failed|warning|root|203.0.113.9'
 line "$SSHD" 'Invalid user service from 203.0.113.10 port 44212' 'ssh.login_failed|warning|service|203.0.113.10'
 line "$SSHD" 'pam_unix(sshd:session): session closed for user alice' 'session.closed|info|alice|'
+# A log line longer than the server's payload limit must arrive clipped, not rejected.
+line "$SSHD" "Failed password for alice from 203.0.113.9 port 44210 ssh2 $long" 'ssh.login_failed|warning|alice|203.0.113.9'
 
 # --- a user writes a fake login into the journal
 line '"SYSLOG_IDENTIFIER":"sshd","_UID":"1001"' 'Accepted publickey for alice from 203.0.113.9 port 1 ssh2: ED25519 SHA256:forged' 'log.spoofed|critical|mallory|sshd'
@@ -42,6 +45,11 @@ line "$(sudo_as 1000)" '   alice : a password is required ; PWD=/ ; USER=root ; 
 line "$(sudo_as 1002)" " ansible : PWD=/home/ansible ; USER=root ; COMMAND=/bin/sh -c 'echo BECOME-SUCCESS-abc ; /usr/bin/python3'" "sudo.command|notice|ansible|/bin/sh -c 'echo BECOME-SUCCESS-abc ; /usr/bin/python3'"
 line "$(sudo_as 1000)" '   alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/env mysql --password=hunter2 -phunter3' 'sudo.command|notice|alice|/usr/bin/env mysql --password=*** -p***'
 line "$(sudo_as 1000)" '   alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/curl -H Authorization: Bearer abcdef123456 https://u:hunter2@example.com' 'sudo.command|notice|alice|/usr/bin/curl -H Authorization: Bearer *** https://u:***@example.com'
+line "$(sudo_as 1000)" '   alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/sshpass -p swordfish ssh root@backup.example.com' 'sudo.command|notice|alice|/usr/bin/sshpass -p *** ssh root@backup.example.com'
+line "$(sudo_as 1000)" '   alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/curl -u alice:letmein https://api.example.com/jobs' 'sudo.command|notice|alice|/usr/bin/curl -u *** https://api.example.com/jobs'
+line "$(sudo_as 1000)" '   alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/curl --user=alice:letmein https://api.example.com/jobs' 'sudo.command|notice|alice|/usr/bin/curl --user=*** https://api.example.com/jobs'
+line "$(sudo_as 1000)" '   alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/mysql -u root -p s3cretpi app' 'sudo.command|notice|alice|/usr/bin/mysql -u root -p *** app'
+line "$(sudo_as 1000)" '   alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/mysql -u root -p '\''s3cretpi'\'' app' 'sudo.command|notice|alice|/usr/bin/mysql -u root -p *** app'
 # Gone before journald could look: the UID still has to match the name.
 line '"SYSLOG_IDENTIFIER":"sudo","_UID":"1000"' '   alice : PWD=/ ; USER=root ; COMMAND=/bin/ls' 'sudo.command|notice|alice|/bin/ls'
 
@@ -77,7 +85,9 @@ jq -e -s '(map(.event_id) | unique | length) == length
   and all(.[]; .event_id | test("^[A-Za-z0-9._:-]{8,64}$"))
   and all(.[]; .observed_at | test("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$"))
   and ([.[] | select(.payload.verified == false)] | length) == 1
-  and (tostring | test("hunter|abcdef123456") | not)' "$WORK/events" > /dev/null ||
-  { echo 'FAILED: event ids, timestamps, verification or redaction'; exit 1; }
+  and all(.[]; (.payload | tojson | utf8bytelength) <= 16384)
+  and all(.[]; ((.payload.message // "") | tojson | utf8bytelength) <= 1024)
+  and (tostring | test("hunter|abcdef123456|swordfish|letmein|s3cretpi") | not)' "$WORK/events" > /dev/null ||
+  { echo 'FAILED: event ids, timestamps, verification, payload size or redaction'; exit 1; }
 
 echo "ok   $n journal lines, $(wc -l < "$WORK/events") events"

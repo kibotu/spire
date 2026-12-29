@@ -99,6 +99,51 @@ final class ActivityTest extends ApiTestCase
         $this->assertSame(1000, array_sum(array_column($marks, 'n')));
     }
 
+    public function testHugeHistorySaysWhatTheFilterMatched(): void
+    {
+        $device = $this->provision('Pi');
+        $id = (int)$this->deviceRow($device['device_key'])['id'];
+        $at = $this->now();
+        $tuples = [];
+        $params = [];
+        for ($i = 1; $i <= 5001; $i++) {
+            $ssh = $i <= 11;
+            $tuples[] = "(?, ?, ?, ?, 'journald', ?, ?)";
+            array_push(
+                $params,
+                $id,
+                'evt-' . str_pad((string)$i, 8, '0', STR_PAD_LEFT),
+                $ssh ? 'ssh.login_failed' : 'sudo.command',
+                $ssh ? 'warning' : 'notice',
+                $ssh ? '{"user":"root","src_ip":"203.0.113.9"}' : '{"user":"alice","command":"/bin/true"}',
+                $at,
+            );
+        }
+        for ($offset = 0; $offset < 5001; $offset += 500) {
+            $this->db->run(
+                'INSERT INTO {p}security_events (device_id, event_id, event_type, severity, source, payload, observed_at) VALUES '
+                    . implode(', ', array_slice($tuples, $offset, 500)),
+                array_slice($params, $offset * 6, 500 * 6),
+            );
+        }
+
+        [$status, $body] = $this->call('GET', '/admin/activity', null, $this->service());
+        $this->assertSame(200, $status);
+        $this->assertSame(5000, $body['shown']);
+        $this->assertSame(5001, $body['total']);
+        $this->assertTrue($body['truncated']);
+
+        [, $body] = $this->call('GET', '/admin/activity', null, $this->service(), ['who' => 'user:alice']);
+        $this->assertSame(4990, $body['shown']);
+        $this->assertSame(4990, $body['total'], 'total counts what the filter matched');
+        $this->assertTrue($body['truncated']);
+
+        [, $body] = $this->call('GET', '/admin/activity', null, $this->service(), ['attention' => '1']);
+        $this->assertSame(10, $body['shown']);
+        $this->assertSame(10, $body['total']);
+        $this->assertTrue($body['truncated']);
+    }
+
     public function testFilters(): void
     {
         $a = $this->provision('A');

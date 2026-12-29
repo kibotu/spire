@@ -326,6 +326,21 @@ final class AlertsTest extends ApiTestCase
         );
     }
 
+    public function testNonStringPayloadFieldsDoNotBreakAlertText(): void
+    {
+        $device = $this->provision('Docker Runner');
+        $this->markSeen($device, 0);
+        $this->eventAt($device, 'account.group_added', 'critical', ['user' => 'mallory', 'group' => ['sudo']], $this->t - 60);
+        $this->eventAt($device, 'log.spoofed', 'critical', ['user' => 'mallory', 'claims' => ['sshd']], $this->t - 50);
+        $result = $this->evaluator()->evaluate($this->t);
+        $this->assertSame(2, $result['opened']);
+        $details = array_column($this->db->all("SELECT detail FROM {p}alerts WHERE status = 'open' ORDER BY id"), 'detail');
+        $this->assertSame([
+            'mallory joined the group ?',
+            'mallory wrote a line that pretends to be a system service',
+        ], $details);
+    }
+
     public function testRetryFlattensLegacyControlCharactersInTheStoredAlert(): void
     {
         $device = $this->provision('Docker Runner');
