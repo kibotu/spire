@@ -255,14 +255,30 @@ function pendingTable(array $rows): string
  * then a job with no proof it ever ran, then the oldest run. The device page
  * and the Schedules tab share this, so a job looks the same in both places.
  *
+ * With $sortable the headers become sort controls and every row carries the
+ * moments it answers with, so the page can sort and filter them client-side.
+ *
  * @param list<array<string,mixed>> $rows
  */
-function schedulesTable(array $rows, bool $withDevice = false): string
+function schedulesTable(array $rows, bool $withDevice = false, bool $sortable = false): string
 {
-    $out = '<div class="scroll"><table data-filterable><thead><tr>';
-    $out .= $withDevice ? '<th>Device</th>' : '';
+    $heads = [];
+    if ($withDevice) {
+        $heads[] = 'Device';
+    }
     // Result early: on a phone the first screenful must answer "did it run".
-    $out .= '<th>What runs</th><th>Schedule</th><th>Result</th><th>Last ran</th><th>Next run</th><th>As</th></tr></thead><tbody>';
+    foreach (['What runs', 'Schedule', 'Result', 'Last ran', 'Next run', 'As'] as $head) {
+        $heads[] = $head;
+    }
+    $epoch = static fn(int|string|null $at): int => $at === null || $at === '' ? 0 : (int)strtotime((string)$at . ' UTC');
+
+    $out = '<div class="scroll"><table' . ($sortable ? ' data-sortable' : '') . ' data-filterable><thead><tr>';
+    foreach ($heads as $i => $head) {
+        $out .= $sortable
+            ? '<th data-sort="' . $i . '" aria-sort="none"><button type="button">' . e($head) . '</button></th>'
+            : '<th>' . e($head) . '</th>';
+    }
+    $out .= '</tr></thead><tbody>';
     foreach ($rows as $s) {
         $command = (string)$s['command'];
         $what = match (true) {
@@ -284,15 +300,21 @@ function schedulesTable(array $rows, bool $withDevice = false): string
                 ? '<span class="muted">—</span>'
                 : '<span title="Nothing on the device proves how this one ended.">' . mark('unknown') . '</span>',
         };
-        $out .= '<tr>'
-            . ($withDevice ? '<td><a href="/device.php?d=' . e(urlencode((string)$s['device_key'])) . '">' . e((string)$s['device_name']) . '</a></td>' : '')
-            . '<td>' . $what . '</td>'
-            . '<td><span class="pill">' . e((string)$s['kind']) . '</span> ' . ($schedule === '' ? '<span class="muted">—</span>' : $schedule) . '</td>'
-            . '<td>' . $result . '</td>'
-            . '<td>' . ago($s['last_run_at']) . '</td>'
-            . '<td>' . until($s['next_run_at']) . '</td>'
-            . '<td>' . ($s['run_as'] === '' ? '<span class="muted">—</span>' : e((string)$s['run_as'])) . '</td>'
-            . '</tr>';
+        $failed = (string)($s['last_result'] ?? '') === 'error';
+        $cells = [];
+        if ($withDevice) {
+            $cells[] = '<td><a href="/device.php?d=' . e(urlencode((string)$s['device_key'])) . '">' . e((string)$s['device_name']) . '</a></td>';
+        }
+        $cells[] = '<td>' . $what . '</td>';
+        $cells[] = '<td><span class="pill">' . e((string)$s['kind']) . '</span> ' . ($schedule === '' ? '<span class="muted">—</span>' : $schedule) . '</td>';
+        $cells[] = '<td data-sort="' . ($failed ? 2 : ((string)($s['last_result'] ?? '') === 'ok' ? 1 : 0)) . '">' . $result . '</td>';
+        $cells[] = '<td data-sort="' . $epoch($s['last_run_at']) . '">' . ago($s['last_run_at']) . '</td>';
+        $cells[] = '<td data-sort="' . $epoch($s['next_run_at']) . '">' . until($s['next_run_at']) . '</td>';
+        $cells[] = '<td>' . ($s['run_as'] === '' ? '<span class="muted">—</span>' : e((string)$s['run_as'])) . '</td>';
+        $out .= '<tr data-device="' . e((string)$s['device_key']) . '" data-kind="' . e((string)$s['kind']) . '"'
+            . ' data-failed="' . ($failed ? '1' : '0') . '"'
+            . ' data-next="' . ($epoch($s['next_run_at']) ?: '') . '"'
+            . ' data-last="' . ($epoch($s['last_run_at']) ?: '') . '">' . implode('', $cells) . '</tr>';
     }
     return $out . '</tbody></table></div>';
 }

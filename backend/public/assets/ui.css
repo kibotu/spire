@@ -179,6 +179,10 @@ table { width: 100%; border-collapse: collapse; background: var(--panel); font-s
 .scroll:has(> table) { border: 1px solid var(--line); border-radius: var(--radius); }
 th, td { padding: .5rem .8rem; text-align: left; vertical-align: top; }
 th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 550; font-size: .85rem; box-shadow: 0 1px var(--line); }
+th[data-sort] button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; min-height: 0; cursor: pointer; }
+th[data-sort] button::after { content: "↕"; opacity: .4; padding-left: .35rem; }
+th[aria-sort="ascending"] button::after { content: "↑"; opacity: .9; }
+th[aria-sort="descending"] button::after { content: "↓"; opacity: .9; }
 tbody tr + tr td { border-top: 1px solid var(--line); }
 .removed { opacity: .6; }
 .row-actions { text-align: right; }

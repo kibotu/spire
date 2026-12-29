@@ -139,6 +139,55 @@ document.querySelector('[data-filter-tables]')?.addEventListener('input', (event
 });
 document.querySelector('form.filters:not([method])')?.addEventListener('submit', (event) => event.preventDefault());
 
+// ---- schedule filters and sorting ---------------------------------------------------------
+
+// The Schedules table arrives ordered by value. Narrow it here, sort it there.
+for (const form of document.querySelectorAll('form[data-filters]')) {
+  const table = form.nextElementSibling?.querySelector('table');
+  if (!table) continue;
+  const apply = () => {
+    const wanted = (form.querySelector('input[type="search"]')?.value ?? '').trim().toLowerCase();
+    const pick = Object.fromEntries([...form.querySelectorAll('select[data-filter]')].map((s) => [s.dataset.filter, s.value]));
+    let shown = 0;
+    for (const row of table.tBodies[0].rows) {
+      let ok = !wanted || row.textContent.toLowerCase().includes(wanted);
+      ok = ok && (!pick.device || row.dataset.device === pick.device);
+      ok = ok && (!pick.kind || row.dataset.kind === pick.kind);
+      if (pick.show === 'failed') ok = ok && row.dataset.failed === '1';
+      if (pick.show === 'future') ok = ok && row.dataset.next !== '';
+      if (pick.show === 'past') ok = ok && row.dataset.last !== '';
+      row.hidden = !ok;
+      shown += ok ? 1 : 0;
+    }
+    const none = document.querySelector('[data-no-matches]');
+    if (none) none.hidden = shown > 0;
+  };
+  form.addEventListener('input', apply);
+  form.addEventListener('change', apply);
+  apply();
+}
+
+for (const table of document.querySelectorAll('table[data-sortable]')) {
+  for (const head of table.querySelectorAll('th[data-sort]')) {
+    head.querySelector('button')?.addEventListener('click', () => {
+      const column = Number(head.dataset.sort);
+      const down = head.getAttribute('aria-sort') === 'ascending';
+      for (const other of table.querySelectorAll('th[aria-sort]')) other.setAttribute('aria-sort', 'none');
+      head.setAttribute('aria-sort', down ? 'descending' : 'ascending');
+      const value = (row) => {
+        const cell = row.cells[column];
+        const raw = (cell.dataset.sort ?? cell.textContent).trim();
+        return raw !== '' && !Number.isNaN(Number(raw)) ? Number(raw) : raw.toLowerCase();
+      };
+      const rows = [...table.tBodies[0].rows].sort((a, b) => {
+        const x = value(a), y = value(b);
+        return (x < y ? -1 : x > y ? 1 : 0) * (down ? -1 : 1);
+      });
+      for (const row of rows) table.tBodies[0].append(row);
+    });
+  }
+}
+
 // ---- buttons ------------------------------------------------------------------------------
 
 async function copy(button, text) {

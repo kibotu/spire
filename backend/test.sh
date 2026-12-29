@@ -43,6 +43,11 @@ field() { grep -oE "\"$1\":\"[^\"]*\"" <<< "$PROV" | cut -d'"' -f4; }
 DEV_KEY=$(field device_key) DEV_TOKEN=$(field token)
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\"}" localhost:18081/api/v1/heartbeat)" 200 "device reports with its token"
+SCHED="{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\",\"timezone\":\"Etc/UTC\",\"schedules\":[{\"key\":\"cron:/smoke:1\",\"kind\":\"cron\",\"source\":\"/etc/cron.d/smoke\",\"schedule\":\"0 3 * * *\",\"command\":\"/bin/true\",\"run_as\":\"root\"}]}"
+check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "$SCHED" localhost:18081/api/v1/schedules)" 200 "the device reports its schedules"
+SCHEDPAGE=$(curl -s -b "$JAR" localhost:18081/schedules.php)
+check "$(grep -c 'data-sortable' <<< "$SCHEDPAGE")" 1 "the schedules table can be sorted by column"
+check "$(grep -c 'data-filters' <<< "$SCHEDPAGE")" 1 "the schedules page has a filter bar"
 check "$(code -X POST -H "X-Device-Token: wrong" -H 'Content-Type: application/json' -d '{"schema_version":1}' localhost:18081/api/v1/heartbeat)" 401 "a wrong token is refused"
 check "$(code -X POST -H "X-API-Key: $SERVICE_KEY" localhost:18081/api/v1/admin/migrate)" 200 "service key migrates"
 check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" localhost:18081/api/v1/admin/migrate)" 401 "a device token cannot migrate"

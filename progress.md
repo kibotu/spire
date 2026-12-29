@@ -122,3 +122,14 @@ Steps:
    look at `sudo journalctl -u spire-agent@scan -e` there.
 3. The pin bump in e:/pis is in the working tree, uncommitted (this repo commits on request).
    The other three Pis send their schedules on their hourly tick.
+4. Sortable columns and filters on the Schedules tab (step F below) are done and verified but
+   also uncommitted, like the rest of this list.
+
+- [x] **F. Schedules tab: sortable columns and filters**. Every header sorts (aria-sort,
+      stable, arrows in the CSS); the filter bar holds device, kind and the row's answer —
+      failed last / future schedules / past runs — beside the search box. Worst-first stays
+      the arriving order; sorting is something you choose.
+  - check: smoke seeds a schedule and greps for both controls; the browser exercised the
+    sorts (ascending, descending, aria-sort), every filter, the search and the no-matches
+    line; screenshots at 1440 and 390 px, light and dark. **Done 2026-12-29**: suite and
+    smoke green (162 tests), behaviour checked live.

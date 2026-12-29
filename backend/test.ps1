@@ -77,6 +77,11 @@ $devToken = $provJson.token
 $obs = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 "{`"schema_version`":1,`"device_id`":`"$devKey`",`"observed_at`":`"$obs`"}" | Set-Content -Encoding ASCII -NoNewline $hbFile
 check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 200 'device reports with its token'
+"{`"schema_version`":1,`"device_id`":`"$devKey`",`"observed_at`":`"$obs`",`"timezone`":`"Etc/UTC`",`"schedules`":[{`"key`":`"cron:/smoke:1`",`"kind`":`"cron`",`"source`":`"/etc/cron.d/smoke`",`"schedule`":`"0 3 * * *`",`"command`":`"/bin/true`",`"run_as`":`"root`"}]}" | Set-Content -Encoding ASCII -NoNewline $bodyFile
+check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$bodyFile" "$base/api/v1/schedules") 200 'the device reports its schedules'
+$schedPage = (curl.exe -s -b $jar "$base/schedules.php") -join "`n"
+if ($schedPage -match 'data-sortable') { ok 'the schedules table can be sorted by column' } else { bad 'the schedules table is not sortable' }
+if ($schedPage -match 'data-filters') { ok 'the schedules page has a filter bar' } else { bad 'the schedules page has no filter bar' }
 check (code -X POST -H 'X-Device-Token: wrong' -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 401 'a wrong token is refused'
 check (code -X POST -H "X-API-Key: $serviceKey" "$base/api/v1/admin/migrate") 200 'service key migrates'
 check (code -X POST -H "X-Device-Token: $devToken" "$base/api/v1/admin/migrate") 401 'a device token cannot migrate'
