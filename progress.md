@@ -115,8 +115,10 @@ Steps:
 
 ## Next, by the owner
 
-1. Commit, push and tag `v2.3.0` here, then deploy the backend.
-2. Upgrade the agents (the two lines in agent/README.md), or run `.\pis run --tags spire` in
-   e:/pis — the pin is already 2.3.0 and the role only installs when the version differs.
-3. The Schedules tab fills in as the devices report; a Pi whose journal is volatile shows its
-   runs from `/var/log/syslog` until the journal is kept persistent.
+1. Done 2026-12-29: committed, pushed and tagged `v2.3.0`; the backend is deployed (migration
+   013 applied, health serves 2.3.0); all four Pis run agent 2.3.0 and navi's schedules are
+   in production.
+2. `spire-agent-scan.timer` failed on navi last night — the Schedules tab shows it; worth a
+   look at `sudo journalctl -u spire-agent@scan -e` there.
+3. The pin bump in e:/pis is in the working tree, uncommitted (this repo commits on request).
+   The other three Pis send their schedules on their hourly tick.
