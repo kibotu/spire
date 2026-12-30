@@ -44,12 +44,18 @@ PROV=$(curl -s -X POST -H "X-API-Key: $SERVICE_KEY" -H 'Content-Type: applicatio
 field() { grep -oE "\"$1\":\"[^\"]*\"" <<< "$PROV" | cut -d'"' -f4; }
 DEV_KEY=$(field device_key) DEV_TOKEN=$(field token)
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\"}" localhost:18081/api/v1/heartbeat)" 200 "device reports with its token"
+HB="{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\",\"host\":{\"model\":\"Raspberry Pi 4 Model B Rev 1.4\"}}"
+check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "$HB" localhost:18081/api/v1/heartbeat)" 200 "device reports with its token"
 SCHED="{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\",\"timezone\":\"Etc/UTC\",\"schedules\":[{\"key\":\"cron:/smoke:1\",\"kind\":\"cron\",\"source\":\"/etc/cron.d/smoke\",\"schedule\":\"0 3 * * *\",\"command\":\"/bin/true\",\"run_as\":\"root\"}]}"
 check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "$SCHED" localhost:18081/api/v1/schedules)" 200 "the device reports its schedules"
 SCHEDPAGE=$(curl -s -b "$JAR" localhost:18081/schedules.php)
 check "$(grep -c 'data-sortable' <<< "$SCHEDPAGE")" 1 "the schedules table can be sorted by column"
 check "$(grep -c 'data-filters' <<< "$SCHEDPAGE")" 1 "the schedules page has a filter bar"
+SCAN="{\"schema_version\":1,\"device_id\":\"$DEV_KEY\",\"observed_at\":\"$TS\",\"scan_id\":\"smoke\",\"status\":\"ok\",\"scanner_version\":\"0.69.0\",\"db_version\":\"2026-12-29\",\"findings\":[]}"
+check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" -H 'Content-Type: application/json' -d "$SCAN" localhost:18081/api/v1/trivy)" 200 "the device reports its scan"
+DEVPAGE=$(curl -s -b "$JAR" "localhost:18081/device.php?d=$DEV_KEY")
+check "$(grep -c 'Raspberry Pi 4 Model B Rev 1.4' <<< "$DEVPAGE")" 1 "the device page shows the board model"
+check "$(grep -c 'Trivy 0.69.0 (database 2026-12-29)' <<< "$DEVPAGE")" 1 "the device page shows the scanner version"
 check "$(code -X POST -H "X-Device-Token: wrong" -H 'Content-Type: application/json' -d '{"schema_version":1}' localhost:18081/api/v1/heartbeat)" 401 "a wrong token is refused"
 check "$(code -X POST -H "X-API-Key: $SERVICE_KEY" localhost:18081/api/v1/admin/migrate)" 200 "service key migrates"
 check "$(code -X POST -H "X-Device-Token: $DEV_TOKEN" localhost:18081/api/v1/admin/migrate)" 401 "a device token cannot migrate"

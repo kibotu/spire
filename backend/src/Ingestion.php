@@ -63,6 +63,7 @@ final class Ingestion
             'os_version' => $this->string($host['os_version'] ?? null, 40, 'host.os_version'),
             'kernel' => $this->string($host['kernel'] ?? null, 40, 'host.kernel'),
             'architecture' => $this->string($host['architecture'] ?? null, 20, 'host.architecture'),
+            'model' => $this->string($host['model'] ?? null, 80, 'host.model'),
             'boot_id' => $this->string($body['boot_id'] ?? null, 64, 'boot_id'),
             'agent_version' => $this->string($body['agent_version'] ?? null, 20, 'agent_version'),
         ];

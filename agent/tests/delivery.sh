@@ -28,6 +28,7 @@ done
 code=$(cat "$T/code"); echo '{}' > "$out"
 [ "$code" = 000 ] && exit 6
 case "$url:$code" in */events:2*) cat "$body" >> "$T/received" ;; esac
+case "$url:$code" in */heartbeat:2*) cat "$body" >> "$T/heartbeats" ;; esac
 printf '%s' "$code"
 EOF
 printf '#!/bin/sh\nexit 0\n' | tee "$T/bin/logger" > "$T/bin/systemctl"
@@ -44,6 +45,7 @@ spooled() { find "$T/state/spool" -name '*.json' | wc -l; }
 
 # systemd shows a failed unit for anything but 0, so a quiet minute must be a success.
 run 202; check 'a healthy run with nothing to report succeeds' 0 "$?"
+check 'the heartbeat carries the board model' string "$(tail -n 1 "$T/heartbeats" | jq -r '.host.model | type')"
 run 000; check 'an unreachable server does not' 1 "$?"
 
 login 1; run 202

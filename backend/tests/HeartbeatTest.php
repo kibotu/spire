@@ -22,6 +22,7 @@ final class HeartbeatTest extends ApiTestCase
                 'os_version' => '13',
                 'kernel' => '6.12.0',
                 'architecture' => 'aarch64',
+                'model' => 'Raspberry Pi 4 Model B Rev 1.4',
                 'uptime_seconds' => 86400,
             ],
             'services' => [
@@ -42,6 +43,7 @@ final class HeartbeatTest extends ApiTestCase
         $this->assertSame('docker-runner', $row['hostname']);
         $this->assertSame('Debian', $row['os']);
         $this->assertSame('aarch64', $row['architecture']);
+        $this->assertSame('Raspberry Pi 4 Model B Rev 1.4', $row['model']);
         $this->assertSame('0.1.0', $row['agent_version']);
         $this->assertNotNull($row['first_seen_at']);
         $this->assertNotNull($row['last_seen_at']);
@@ -49,6 +51,25 @@ final class HeartbeatTest extends ApiTestCase
         // Embedded service checks land in the check history.
         $this->assertSame(2, (int)$this->db->one('SELECT COUNT(*) n FROM {p}service_checks WHERE device_id = ?', [(int)$row['id']])['n']);
         $this->assertSame(1, (int)$this->db->one('SELECT COUNT(*) n FROM {p}heartbeats WHERE device_id = ?', [(int)$row['id']])['n']);
+    }
+
+    public function testTheBoardModelStaysUntilTheDeviceSaysOtherwise(): void
+    {
+        $device = $this->provision('Hermes Pi');
+        $payload = $this->fullPayload($device);
+        [$status] = $this->call('POST', '/heartbeat', $payload, $this->deviceToken($device));
+        $this->assertSame(200, $status);
+        $this->assertSame('Raspberry Pi 4 Model B Rev 1.4', $this->deviceRow($device['device_key'])['model']);
+
+        // An agent that says nothing about the model keeps what it said before.
+        [$status] = $this->call('POST', '/heartbeat', ['schema_version' => 1, 'device_id' => $device['device_key'], 'observed_at' => $this->now()], $this->deviceToken($device));
+        $this->assertSame(200, $status);
+        $this->assertSame('Raspberry Pi 4 Model B Rev 1.4', $this->deviceRow($device['device_key'])['model']);
+
+        // A model too long to be one is refused, like every other host field.
+        $payload['host']['model'] = str_repeat('x', 81);
+        [$status] = $this->call('POST', '/heartbeat', $payload, $this->deviceToken($device));
+        $this->assertSame(422, $status);
     }
 
     public function testReplayDoesNotDuplicate(): void

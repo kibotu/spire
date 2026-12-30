@@ -5,7 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.6.0] - 2026-12-30
+
+### Added
+
+- A device's page knows its board: About shows the model the firmware names
+  (Raspberry Pi and friends report one; machines without stay quiet about it),
+  and Updates says which Trivy, and which database, the last scan used.
 
 ## [2.5.0] - 2026-12-29
 

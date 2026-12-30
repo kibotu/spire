@@ -64,7 +64,11 @@ if ($d['containers'] !== []) {
 $body .= '</section>';
 
 // --- updates
-$body .= '<section id="updates"><h2>Updates</h2><p>' . mark($d['patched']['state']) . ' ' . e($d['patched']['text']) . '</p>' . updateFacts($d) . ($d['pending'] !== [] ? pendingTable($d['pending']) : '');
+$body .= '<section id="updates"><h2>Updates</h2><p>' . mark($d['patched']['state']) . ' ' . e($d['patched']['text']) . '</p>' . updateFacts($d);
+if (($scan = $d['last_scan']) !== null && $scan['scanner_version'] !== '') {
+    $body .= '<p class="muted">Scans use Trivy ' . e($scan['scanner_version']) . ($scan['db_version'] !== '' ? ' (database ' . e($scan['db_version']) . ')' : '') . '.</p>';
+}
+$body .= $d['pending'] !== [] ? pendingTable($d['pending']) : '';
 if ($d['cves']['waiting'] > 0) {
     $body .= '<p class="muted">' . e(Overview::count($d['cves']['waiting'], 'known vulnerability has', 'known vulnerabilities have')) . ' no update for this system yet. There is nothing to do about ' . ($d['cves']['waiting'] === 1 ? 'it' : 'them')
         . '. <a href="/api/v1/admin/trivy/report.md?limit=20000&amp;device=' . e(urlencode($key)) . '">Download the list</a></p>';
@@ -95,7 +99,7 @@ if ($past !== []) {
     $body .= '</ul></details></section>';
 }
 $facts = [
-    'System' => trim($d['os'] . ' ' . $d['os_version']), 'Kernel' => $d['kernel'], 'Architecture' => $d['architecture'], 'Hostname' => $d['hostname'], 'Agent' => $d['agent_version'],
+    'System' => trim($d['os'] . ' ' . $d['os_version']), 'Model' => $d['model'], 'Kernel' => $d['kernel'], 'Architecture' => $d['architecture'], 'Hostname' => $d['hostname'], 'Agent' => $d['agent_version'],
     'Last vulnerability scan' => $d['last_scan'] === null ? '' : $d['last_scan']['started_at'] . ' UTC' . ($d['last_scan']['status'] === 'ok' ? '' : ' (' . $d['last_scan']['status'] . ')'),
 ];
 $body .= '<section><h2>About</h2><dl class="facts">';

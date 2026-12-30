@@ -18,8 +18,9 @@ $jar = Join-Path $env:TEMP 'spire-test-cookies.txt'
 # PS 5.1 strips double quotes from native-command arguments, so the JSON bodies go through files.
 $bodyFile = Join-Path $env:TEMP 'spire-test-body.json'
 $hbFile = Join-Path $env:TEMP 'spire-test-heartbeat.json'
-trap { Remove-Item $jar, $bodyFile, $hbFile -Force -ErrorAction SilentlyContinue }
-Remove-Item $jar, $bodyFile, $hbFile -Force -ErrorAction SilentlyContinue
+$scanFile = Join-Path $env:TEMP 'spire-test-scan.json'
+trap { Remove-Item $jar, $bodyFile, $hbFile, $scanFile -Force -ErrorAction SilentlyContinue }
+Remove-Item $jar, $bodyFile, $hbFile, $scanFile -Force -ErrorAction SilentlyContinue
 
 Write-Host 'local mirror'
 & .\run.ps1 6>$null
@@ -79,13 +80,18 @@ $provJson = $prov | ConvertFrom-Json
 $devKey = $provJson.device_key
 $devToken = $provJson.token
 $obs = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-"{`"schema_version`":1,`"device_id`":`"$devKey`",`"observed_at`":`"$obs`"}" | Set-Content -Encoding ASCII -NoNewline $hbFile
+"{`"schema_version`":1,`"device_id`":`"$devKey`",`"observed_at`":`"$obs`",`"host`":{`"model`":`"Raspberry Pi 4 Model B Rev 1.4`"}}" | Set-Content -Encoding ASCII -NoNewline $hbFile
 check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 200 'device reports with its token'
 "{`"schema_version`":1,`"device_id`":`"$devKey`",`"observed_at`":`"$obs`",`"timezone`":`"Etc/UTC`",`"schedules`":[{`"key`":`"cron:/smoke:1`",`"kind`":`"cron`",`"source`":`"/etc/cron.d/smoke`",`"schedule`":`"0 3 * * *`",`"command`":`"/bin/true`",`"run_as`":`"root`"}]}" | Set-Content -Encoding ASCII -NoNewline $bodyFile
 check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$bodyFile" "$base/api/v1/schedules") 200 'the device reports its schedules'
 $schedPage = (curl.exe -s -b $jar "$base/schedules.php") -join "`n"
 if ($schedPage -match 'data-sortable') { ok 'the schedules table can be sorted by column' } else { bad 'the schedules table is not sortable' }
 if ($schedPage -match 'data-filters') { ok 'the schedules page has a filter bar' } else { bad 'the schedules page has no filter bar' }
+"{`"schema_version`":1,`"device_id`":`"$devKey`",`"observed_at`":`"$obs`",`"scan_id`":`"smoke`",`"status`":`"ok`",`"scanner_version`":`"0.69.0`",`"db_version`":`"2026-12-29`",`"findings`":[]}" | Set-Content -Encoding ASCII -NoNewline $scanFile
+check (code -X POST -H "X-Device-Token: $devToken" -H 'Content-Type: application/json' --data-binary "@$scanFile" "$base/api/v1/trivy") 200 'the device reports its scan'
+$devPage = (curl.exe -s -b $jar "$base/device.php?d=$devKey") -join "`n"
+if ($devPage -match 'Raspberry Pi 4 Model B Rev 1\.4') { ok 'the device page shows the board model' } else { bad 'the device page is missing the board model' }
+if ($devPage -match 'Trivy 0\.69\.0 \(database 2026-12-29\)') { ok 'the device page shows the scanner version' } else { bad 'the device page is missing the scanner version' }
 check (code -X POST -H 'X-Device-Token: wrong' -H 'Content-Type: application/json' --data-binary "@$hbFile" "$base/api/v1/heartbeat") 401 'a wrong token is refused'
 check (code -X POST -H "X-API-Key: $serviceKey" "$base/api/v1/admin/migrate") 200 'service key migrates'
 check (code -X POST -H "X-Device-Token: $devToken" "$base/api/v1/admin/migrate") 401 'a device token cannot migrate'

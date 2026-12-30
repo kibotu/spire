@@ -83,6 +83,16 @@ services() {
   done < "$WORK/seen"
 }
 
+# The board's model, when the firmware names it (Raspberry Pi and friends).
+# The file is NUL-terminated; a NUL reaching the server would refuse the whole heartbeat.
+board_model() {
+  local f
+  for f in /proc/device-tree/model /sys/firmware/devicetree/base/model; do
+    [ -r "$f" ] && { tr -d '\000' < "$f"; return 0; }
+  done
+  return 0
+}
+
 heartbeat() {
   # shellcheck source=/dev/null
   services | jq -R -n \
@@ -91,10 +101,12 @@ heartbeat() {
     --arg os "$(. /etc/os-release && echo "${NAME:-Linux}")" \
     --arg os_version "$(. /etc/os-release && echo "${VERSION_ID:-}")" \
     --arg arch "$(uname -m)" --arg kernel "$(uname -r)" \
+    --arg model "$(board_model)" \
     --argjson uptime "$(cut -d. -f1 /proc/uptime)" \
     '{ agent_version: $version, boot_id: $boot,
        host: { hostname: $host, os: $os[0:40], os_version: $os_version[0:40],
-               architecture: $arch, kernel: $kernel[0:40], uptime_seconds: $uptime },
+               architecture: $arch, kernel: $kernel[0:40], uptime_seconds: $uptime,
+               model: $model[0:80] },
        services: [inputs | split("\t") | select(.[0] | test("^[A-Za-z0-9_.:@-]{1,60}$"))
                   | { name: .[0], status: .[1] }][:50] }'
 }

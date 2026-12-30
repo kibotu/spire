@@ -133,6 +133,7 @@ final class Devices
                 os_version = COALESCE(NULLIF(?, \'\'), os_version),
                 kernel = COALESCE(NULLIF(?, \'\'), kernel),
                 architecture = COALESCE(NULLIF(?, \'\'), architecture),
+                model = COALESCE(NULLIF(?, \'\'), model),
                 boot_id = COALESCE(NULLIF(?, \'\'), boot_id),
                 agent_version = COALESCE(NULLIF(?, \'\'), agent_version)
              WHERE id = ?',
@@ -142,6 +143,7 @@ final class Devices
                 $identity['os_version'] ?? '',
                 $identity['kernel'] ?? '',
                 $identity['architecture'] ?? '',
+                $identity['model'] ?? '',
                 $identity['boot_id'] ?? '',
                 $identity['agent_version'] ?? '',
                 $deviceId,

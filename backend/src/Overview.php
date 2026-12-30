@@ -129,7 +129,7 @@ final class Overview
     private function devices(?string $key = null): array
     {
         $rows = $this->db->all(
-            'SELECT d.id, d.device_key, d.name, d.role, d.hostname, d.os, d.os_version, d.kernel, d.architecture, d.agent_version, d.enabled,
+            'SELECT d.id, d.device_key, d.name, d.role, d.hostname, d.os, d.os_version, d.kernel, d.architecture, d.model, d.agent_version, d.enabled,
                 d.first_seen_at, d.last_seen_at, d.booted_at,
                 (d.last_seen_at > DATE_SUB(NOW(), INTERVAL ' . Alerts::STALE_AFTER . ' SECOND)) AS online,
                 TIMESTAMPDIFF(SECOND, d.booted_at, NOW()) AS uptime,

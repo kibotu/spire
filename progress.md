@@ -200,3 +200,17 @@ Steps:
     updates and schedules suites green. **Done 2026-12-29**: tagged v2.5.0.
     Open: the overview's fixable join still matches binary package names, so
     source-named findings no longer match pending kernel updates. Owner decides.
+
+## Board model and scanner version (2.6.0)
+
+- [x] **P. The device page knows the board and the scanner.** The agent reads the device
+      tree's model into the heartbeat; the server stores it (`devices.model`, migration
+      016) and the device page's About lists it. The Updates section names the Trivy
+      version and database behind the last scan.
+  - check: HeartbeatTest for storage, keep-what-was-said and the length limit; the smoke
+    test greps the device page for both; agent tests still green.
+    **Done 2026-12-30**: 172 tests, 937 assertions and the whole smoke green; all five
+    agent test scripts green under git bash; shellcheck clean on the CI targets. The page
+    was checked at 390 and 1440 px in both themes. Tagged and pushed as v2.6.0. Not run
+    on a real Pi: the model line appears once a Pi with the new agent reports. The pin in
+    e:/pis is bumped in its working tree, uncommitted, like the last one.
