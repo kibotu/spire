@@ -15,6 +15,12 @@ STATE_DIR=${SPIRE_STATE_DIR:-/var/lib/spire-agent}
 LIB_DIR=${SPIRE_LIB_DIR:-/usr/local/lib/spire-agent}
 VERSION=$(cat "$LIB_DIR/VERSION" 2>/dev/null || echo unknown)
 
+# The unit keeps /tmp to itself, and that tmpfs is half the RAM: too small for
+# the database downloads and a scan report on a small machine. Keep every
+# temporary file on disk, inside the state directory the unit allows.
+export TMPDIR="$STATE_DIR/tmp"
+mkdir -p "$TMPDIR"
+
 SPIRE_URL=''
 DEVICE_ID=''
 SERVICES='ssh'         # units that must be running

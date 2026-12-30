@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-30
+
+### Fixed
+
+- Scans no longer die with "no space left on device" on small machines. The unit
+  keeps /tmp to itself, and that tmpfs is half the RAM — too small for Trivy's
+  database downloads and the scan report. The agent now keeps every temporary
+  file on disk, inside its own state directory.
+
 ## [2.6.0] - 2026-12-30
 
 ### Added

@@ -121,10 +121,17 @@ Steps:
 2. The navi scan-timer failure has its fix (thirty-minute scan, fixable-first clip) and
    ships as 2.4.1, but is not deployed yet. After the deploy and an agent update on navi,
    check `sudo journalctl -u spire-agent@scan -e` there.
+   Done 2026-12-30: the fix ships in every release since 2.4.1 and navi's scans run. But
+   `.\pis scan` fails on the other three Pis for a new reason — no space in the unit's
+   private tmpfs — see step Q below.
 3. The pin bump in e:/pis is in the working tree, uncommitted (this repo commits on request).
    The other three Pis send their schedules on their hourly tick.
 4. Sortable columns and filters on the Schedules tab (step F below) are done and verified but
    also uncommitted, like the rest of this list.
+5. The 2.6.1 scan-space fix (step Q) sits uncommitted in the working tree: commit it, tag
+   `v2.6.1`, push the tag — the Pis install from the tag. Then `.\pis run` updates the four
+   agents and `.\pis scan` should finish on all of them. The pin in e:/pis is bumped in its
+   working tree too.
 
 - [x] **F. Schedules tab: sortable columns and filters**. Every header sorts (aria-sort,
       stable, arrows in the CSS); the filter bar holds device, kind and the row's answer —
@@ -214,3 +221,13 @@ Steps:
     was checked at 390 and 1440 px in both themes. Tagged and pushed as v2.6.0. Not run
     on a real Pi: the model line appears once a Pi with the new agent reports. The pin in
     e:/pis is bumped in its working tree, uncommitted, like the last one.
+
+## Scan space on small machines (2.6.1)
+
+- [ ] **Q. The scan fits on a small machine.** The unit's private /tmp is a tmpfs of half
+      the RAM; Trivy's database downloads and the scan report outgrew it on every Pi but
+      navi, so the scan died with "no space left on device". The agent keeps its temporary
+      files on disk, in the state directory.
+  - check: the five agent test scripts green; a real Pi with a small tmpfs completes a scan.
+    Tests done 2026-12-30: all five green under git bash, shellcheck clean on the CI targets,
+    the two versions match. The real-Pi part waits for the tag and the next run.
